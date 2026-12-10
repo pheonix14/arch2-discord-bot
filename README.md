@@ -36,3 +36,7 @@ Commands can be invoked with:
 - `archy <command>`
 - Bot mention (`@Archy <command>`)
 - Slash commands (`/help`, `/start`, `/profile`, `/shop`, etc.)
+
+## Storage & Optional Supabase
+- `SUPABASE_URL` and `SUPABASE_KEY` are **optional**.
+- If no Supabase credentials are provided, the bot automatically uses **local JSON storage** (`storage/`) for all data (chess ranks, game filters, etc.).
