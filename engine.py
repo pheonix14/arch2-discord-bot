@@ -43,6 +43,7 @@ class Engine:
             command_prefix=resolve_message_prefixes,
             intents=intents,
             help_command=None,
+            case_insensitive=True,
         )
         self.bot.start_time = time.time()
 
