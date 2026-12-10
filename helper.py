@@ -100,8 +100,7 @@ def build_embed(
     if fields:
         for name, value, inline in fields:
             embed.add_field(name=name, value=value, inline=inline)
-    if footer:
-        embed.set_footer(text=footer)
+    embed.set_footer(text=footer if footer else "Developed by pheonix14")
     return embed
 
 
@@ -202,7 +201,7 @@ def build_invite_embed(bot: commands.Bot) -> discord.Embed:
     bot_name = bot.user.name if bot.user else "Archy"
     return build_embed(
         title=f"Invite {bot_name}",
-        description=f"[Click here to invite {bot_name}]({url})",
+        description=f"[Click here to invite {bot_name}]({url}) [•](https://github.com/pheonix14/arch2-discord-bot)",
         fields=[
             (
                 "Requested Permissions",
