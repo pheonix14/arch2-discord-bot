@@ -188,7 +188,8 @@ class ShopStore:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = (
             f"SELECT item_id, name, price, description, category, max_quantity, enabled "
-            f"FROM shop_items {where} ORDER BY category ASC, price ASC, item_id ASC"
+            f"FROM shop_items {where} "
+            f"ORDER BY CASE category WHEN 'font' THEN 1 WHEN 'background' THEN 2 WHEN 'secret' THEN 3 ELSE 4 END, price ASC, item_id ASC"
         )
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()

@@ -126,6 +126,19 @@ class ShopView(discord.ui.View):
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
 
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[Any],
+    ) -> None:
+        self.bot.engine.logger.error("ShopView interaction error: %s", error)
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                f"Shop action failed: {error}",
+                ephemeral=True,
+            )
+
     @discord.ui.button(label="All", style=discord.ButtonStyle.primary, row=0)
     async def cat_all_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         self.category = "all"

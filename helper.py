@@ -612,6 +612,18 @@ class HelpView(discord.ui.View):
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
 
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[Any],
+    ) -> None:
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                f"Help action failed: {error}",
+                ephemeral=True,
+            )
+
     @discord.ui.button(label="<", style=discord.ButtonStyle.secondary)
     async def prev_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         self.index = (self.index - 1) % len(self.pages)
