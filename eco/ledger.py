@@ -373,6 +373,45 @@ class EcoLedger:
                 raise
         return True, 0, self.get_account(guild_id, user_id)
 
+    def check_and_set_cooldown(
+        self,
+        guild_id: int,
+        user_id: int,
+        action: str,
+        cooldown_seconds: int,
+    ) -> Tuple[bool, int]:
+        """Atomically check and consume a persistent cooldown without crediting."""
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    """
+                    SELECT available_at FROM eco_cooldowns
+                    WHERE guild_id = ? AND user_id = ? AND action = ?
+                    """,
+                    (guild_id, user_id, action),
+                ).fetchone()
+                if row and float(row["available_at"]) > now:
+                    retry_after = max(1, int(float(row["available_at"]) - now))
+                    conn.execute("ROLLBACK")
+                    return False, retry_after
+
+                conn.execute(
+                    """
+                    INSERT INTO eco_cooldowns (guild_id, user_id, action, available_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(guild_id, user_id, action)
+                    DO UPDATE SET available_at = excluded.available_at
+                    """,
+                    (guild_id, user_id, action, now + cooldown_seconds),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return True, 0
+
     def get_leaderboard(self, guild_id: int, limit: int = 10) -> List[Tuple[int, int, int, int]]:
         """Return [(user_id, total, wallet, bank)] sorted by total descending."""
         with self._connect() as conn:

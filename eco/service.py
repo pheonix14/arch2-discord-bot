@@ -225,3 +225,66 @@ def build_rich_embed(
         description="\n".join(lines),
         footer=f"Server: {guild.name}",
     )
+
+
+def normalize_coin_side(choice: str) -> Optional[str]:
+    clean = choice.strip().lower()
+    if clean in ("h", "head", "heads"):
+        return "heads"
+    if clean in ("t", "tail", "tails"):
+        return "tails"
+    return None
+
+
+def handle_flip(
+    ledger: EcoLedger,
+    guild_id: int,
+    user: discord.abc.User,
+    choice: str,
+    config: Dict,
+) -> discord.Embed:
+    side = normalize_coin_side(choice)
+    if side is None:
+        return build_embed(
+            title="Invalid Choice",
+            description="Choose `heads` or `tails`.",
+        )
+
+    cooldown = int(config.get("eco_flip_cooldown_seconds", 60))
+    ok, retry_after = ledger.check_and_set_cooldown(guild_id, user.id, "flip", cooldown)
+    if not ok:
+        return build_embed(
+            title="Flip Cooldown",
+            description=f"Wait {format_duration(retry_after)} before flipping again.",
+        )
+
+    outcome = random.choice(["heads", "tails"])
+    if outcome == side:
+        flip_min = int(config.get("eco_flip_min", 200))
+        flip_max = int(config.get("eco_flip_max", 600))
+        reward = random.randint(flip_min, flip_max)
+        acc = ledger.credit(
+            guild_id=guild_id,
+            user_id=user.id,
+            amount=reward,
+            tx_type="coinflip",
+            note=f"choice={side};outcome={outcome}",
+        )
+        return build_embed(
+            title="Coin Flip - Win",
+            description=f"The coin landed on **{outcome}**. {user.mention} won {reward} AC.",
+            fields=[
+                ("Choice", side.title(), True),
+                ("Reward", f"{reward} AC", True),
+                ("Wallet", f"{acc['wallet']} AC", True),
+            ],
+        )
+
+    return build_embed(
+        title="Coin Flip - Loss",
+        description=f"The coin landed on **{outcome}**. {user.mention} chose {side} and won 0 AC.",
+        fields=[
+            ("Choice", side.title(), True),
+            ("Result", outcome.title(), True),
+        ],
+    )
