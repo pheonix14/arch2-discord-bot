@@ -34,5 +34,6 @@
   "preferences_db_path": "data/preferences.db",
   "quiz_db_path": "data/quiz.db",
   "quiz_reward_min": 300,
-  "quiz_reward_max": 500
+  "quiz_reward_max": 500,
+  "export_dir": "data/exports"
 }

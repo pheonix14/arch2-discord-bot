@@ -10,6 +10,7 @@ from grabber.dropper import (
     get_grabber_store,
 )
 from helper import build_embed
+from profile.service import ensure_profile
 from rank.rankcmd import is_rank_admin
 
 
@@ -27,6 +28,7 @@ class GrabCommand(BasePrefixCommand):
 
         store = get_grabber_store(self.bot)
         prefix = self.config.get("command_prefix", "!")
+        ensure_profile(self.bot, ctx.guild.id, ctx.author)
 
         if not args:
             embed = build_balance_embed(store, ctx.guild, ctx.author, prefix)

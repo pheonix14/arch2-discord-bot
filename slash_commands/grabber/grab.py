@@ -8,6 +8,7 @@ from grabber.dropper import (
     claim_drop,
     get_grabber_store,
 )
+from profile.service import ensure_profile
 from slash import BaseSlashCommand
 
 
@@ -34,6 +35,7 @@ class GrabSlashCommand(BaseSlashCommand):
                 return
 
             store = get_grabber_store(bot)
+            ensure_profile(bot, interaction.guild.id, interaction.user)
             if not code:
                 embed = build_balance_embed(store, interaction.guild, interaction.user, prefix)
                 await interaction.response.send_message(embed=embed)

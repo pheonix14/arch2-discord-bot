@@ -29,6 +29,21 @@ def get_profile_store(bot: commands.Bot) -> ProfileStore:
     return store
 
 
+def ensure_profile(
+    bot: commands.Bot,
+    guild_id: int,
+    user: discord.abc.User,
+) -> dict:
+    """Create a profile automatically if missing while preserving original_name."""
+    store = get_profile_store(bot)
+    _, profile = store.create_or_get_profile(
+        guild_id=guild_id,
+        user_id=user.id,
+        original_name=user.name,
+    )
+    return profile
+
+
 def handle_start_profile(
     bot: commands.Bot,
     guild: Optional[discord.Guild],
