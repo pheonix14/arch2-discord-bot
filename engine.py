@@ -117,19 +117,22 @@ class Engine:
 
     def load_all(self) -> None:
         """Discover and load plugins, prefix commands, and slash commands."""
+        self.logger.info("Discovering and loading modules...")
         self.plugin_manager.discover_and_load()
         self.command_manager.discover_and_load()
         self.slash_manager.discover_and_load()
+        self.logger.info("Module loading completed.")
 
     def start(self) -> None:
         """Load modules and start the Discord bot."""
         token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
         if not token:
-            self.logger.error("DISCORD_BOT_TOKEN is missing. Set it in .env or environment.")
+            self.logger.error("DISCORD_BOT_TOKEN not found. Set it in .env or environment.")
             raise SystemExit(1)
 
         self.logger.info("Starting engine...")
         self.load_all()
+        self.logger.info("Connecting to Discord...")
         try:
             self.bot.run(token, log_handler=None)
         finally:
