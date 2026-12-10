@@ -3,13 +3,13 @@ from typing import Optional
 import discord
 from discord import app_commands
 
-from profile.service import build_profile_embed
+from profile.service import build_profile_card_file
 from slash import BaseSlashCommand
 
 
 class ProfileSlashCommand(BaseSlashCommand):
     name = "profile"
-    description = "View your Archy 2 profile or another member's profile."
+    description = "View your PNG profile card or another member's card."
     category = "Profile"
 
     def build_command(self) -> app_commands.Command:
@@ -28,8 +28,19 @@ class ProfileSlashCommand(BaseSlashCommand):
                     ephemeral=True,
                 )
                 return
+
+            await interaction.response.defer()
             target = member or interaction.user
-            embed = build_profile_embed(bot, interaction.guild, target, prefix)
-            await interaction.response.send_message(embed=embed)
+            card_file, err_embed = await build_profile_card_file(
+                bot,
+                interaction.guild,
+                target,
+                prefix,
+                auto_create=(member is None),
+            )
+            if err_embed is not None:
+                await interaction.followup.send(embed=err_embed, ephemeral=True)
+                return
+            await interaction.followup.send(file=card_file)
 
         return profile_callback

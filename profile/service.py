@@ -1,14 +1,15 @@
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
 import discord
 from discord.ext import commands
 
 from eco.service import get_eco_ledger
 from helper import build_embed
+from profile.card import fetch_avatar_bytes, render_profile_card_png
 from profile.store import ProfileError, ProfileStore
 from rank.rankcmd import get_rank_store
-from rank.store import level_from_xp
+from rank.store import level_from_xp, xp_for_level
 from shop.service import get_shop_store
 
 
@@ -231,3 +232,71 @@ def handle_equip_style(
         "Profile Style Equipped",
         f"Equipped {item['category']} **{item['name']}** (`{item['item_id']}`) on your profile card.",
     )
+
+
+def handle_toggle_coin_hide(
+    bot: commands.Bot,
+    guild_id: int,
+    user: discord.abc.User,
+) -> discord.Embed:
+    """Toggle hiding ArchCoins on the user's PNG profile card."""
+    ensure_profile(bot, guild_id, user)
+    hidden = get_profile_store(bot).toggle_coins_hidden(guild_id, user.id)
+    if hidden:
+        return build_embed(
+            "Profile Card AC Hidden",
+            f"ArchCoins are now hidden on {user.mention}'s profile card.",
+        )
+    return build_embed(
+        "Profile Card AC Visible",
+        f"ArchCoins are now visible on {user.mention}'s profile card.",
+    )
+
+
+async def build_profile_card_file(
+    bot: commands.Bot,
+    guild: discord.Guild,
+    target: discord.abc.User,
+    prefix: str,
+    auto_create: bool = False,
+) -> Tuple[Optional[discord.File], Optional[discord.Embed]]:
+    """Render and return the PNG profile card file (or an error embed if missing)."""
+    profile_store = get_profile_store(bot)
+    profile = profile_store.get_profile(guild.id, target.id)
+    if profile is None:
+        if auto_create:
+            profile = ensure_profile(bot, guild.id, target)
+        else:
+            return None, build_embed(
+                title="Profile Not Found",
+                description=f"{target.display_name} has not started yet. Run `{prefix}start` or `{prefix}grab` first.",
+            )
+
+    eco_acc = get_eco_ledger(bot).get_account(guild.id, target.id)
+    rank_store = get_rank_store(bot)
+    total_xp = rank_store.get_user_xp(guild.id, target.id, "all", "all")
+    level = level_from_xp(total_xp)
+    prev_xp = xp_for_level(level)
+    next_xp = xp_for_level(level + 1)
+
+    engine = getattr(bot, "engine", None)
+    base_dir = getattr(engine, "base_dir", os.getcwd())
+    bg_path = os.path.join(base_dir, "assets", "profile_bg.jpeg")
+
+    avatar_bytes = await fetch_avatar_bytes(target)
+    display_name = profile["nickname"] or profile["original_name"]
+    png_buf = render_profile_card_png(
+        display_name=display_name,
+        original_name=profile["original_name"],
+        level=level,
+        xp=total_xp,
+        prev_level_xp=prev_xp,
+        next_level_xp=next_xp,
+        ac_total=eco_acc["total"],
+        coins_hidden=profile["coins_hidden"],
+        font_id=profile["font"],
+        background_id=profile["background"],
+        avatar_bytes=avatar_bytes,
+        bg_path=bg_path,
+    )
+    return discord.File(png_buf, filename="profile_card.png"), None

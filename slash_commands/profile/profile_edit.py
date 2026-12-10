@@ -1,7 +1,12 @@
 import discord
 from discord import app_commands
 
-from profile.service import handle_equip_style, handle_set_bio, handle_set_nickname
+from profile.service import (
+    handle_equip_style,
+    handle_set_bio,
+    handle_set_nickname,
+    handle_toggle_coin_hide,
+)
 from slash import BaseSlashCommand
 
 
@@ -60,5 +65,16 @@ class ProfileEditSlashGroup(BaseSlashCommand):
                 return
             embed = handle_equip_style(bot, interaction.guild.id, interaction.user, item)
             await interaction.response.send_message(embed=embed)
+
+        @group.command(name="coin_hide", description="Toggle hiding ArchCoins on your profile card.")
+        async def coin_hide_sub(interaction: discord.Interaction) -> None:
+            if interaction.guild is None:
+                await interaction.response.send_message(
+                    "This command can only be used inside a server.",
+                    ephemeral=True,
+                )
+                return
+            embed = handle_toggle_coin_hide(bot, interaction.guild.id, interaction.user)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
 
         return group

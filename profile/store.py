@@ -33,6 +33,7 @@ class ProfileStore:
                     bio TEXT NOT NULL DEFAULT '',
                     font TEXT NOT NULL DEFAULT 'default',
                     background TEXT NOT NULL DEFAULT 'default',
+                    coins_hidden INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     PRIMARY KEY (guild_id, user_id)
@@ -51,17 +52,23 @@ class ProfileStore:
                 conn.execute(
                     "ALTER TABLE profiles ADD COLUMN background TEXT NOT NULL DEFAULT 'default'"
                 )
+            if "coins_hidden" not in cols:
+                conn.execute(
+                    "ALTER TABLE profiles ADD COLUMN coins_hidden INTEGER NOT NULL DEFAULT 0"
+                )
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        keys = set(row.keys())
         return {
             "guild_id": int(row["guild_id"]),
             "user_id": int(row["user_id"]),
             "original_name": row["original_name"],
             "nickname": row["nickname"],
             "bio": row["bio"],
-            "font": row["font"] if "font" in row.keys() else "default",
-            "background": row["background"] if "background" in row.keys() else "default",
+            "font": row["font"] if "font" in keys else "default",
+            "background": row["background"] if "background" in keys else "default",
+            "coins_hidden": bool(row["coins_hidden"]) if "coins_hidden" in keys else False,
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
@@ -193,3 +200,21 @@ class ProfileStore:
                 (guild_id, user_id),
             ).fetchone()
         return self._row_to_dict(row)
+
+    def toggle_coins_hidden(self, guild_id: int, user_id: int) -> bool:
+        """Toggle hiding ArchCoins on the user's profile card without touching original_name."""
+        existing = self.get_profile(guild_id, user_id)
+        if existing is None:
+            raise ProfileError("Profile not found. Run `start` or `grab` first.")
+
+        new_state = not existing["coins_hidden"]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE profiles
+                SET coins_hidden = ?, updated_at = ?
+                WHERE guild_id = ? AND user_id = ?
+                """,
+                (1 if new_state else 0, time.time(), guild_id, user_id),
+            )
+        return new_state

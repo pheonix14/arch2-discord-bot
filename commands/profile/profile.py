@@ -5,20 +5,31 @@ from discord.ext import commands
 from command import BasePrefixCommand
 from helper import build_embed, resolve_member
 from profile.service import (
-    build_profile_embed,
+    build_profile_card_file,
     handle_equip_style,
     handle_set_bio,
     handle_set_nickname,
+    handle_toggle_coin_hide,
 )
 
 
 class ProfileCommand(BasePrefixCommand):
     name = "profile"
-    description = "View or customize your profile (nickname, bio, font, background)."
-    usage = "profile [@user | nick <name> | nick clear | bio <text> | equip <item_id>]"
+    description = "View your PNG profile card or customize nickname, bio, style, and coin visibility."
+    usage = "profile [@user | nick <name> | nick clear | bio <text> | equip <item_id> | coin hide]"
     aliases = ["p"]
     category = "Profile"
     allow_dm = True
+
+    async def _send_card(self, ctx: commands.Context, target: Any, auto_create: bool) -> None:
+        prefix = self.config.get("command_prefix", "!")
+        card_file, err_embed = await build_profile_card_file(
+            self.bot, ctx.guild, target, prefix, auto_create=auto_create
+        )
+        if err_embed is not None:
+            await self.reply_embed(ctx, err_embed)
+            return
+        await ctx.reply(file=card_file, mention_author=False)
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:
         if ctx.guild is None:
@@ -27,9 +38,7 @@ class ProfileCommand(BasePrefixCommand):
 
         prefix = self.config.get("command_prefix", "!")
         if not args:
-            await self.reply_embed(
-                ctx, build_profile_embed(self.bot, ctx.guild, ctx.author, prefix)
-            )
+            await self._send_card(ctx, ctx.author, auto_create=True)
             return
 
         sub = str(args[0]).lower()
@@ -66,6 +75,11 @@ class ProfileCommand(BasePrefixCommand):
             await ctx.reply(embed=embed, mention_author=False)
             return
 
+        if sub in ("coin", "coins") and len(args) >= 2 and str(args[1]).lower() in ("hide", "toggle"):
+            embed = handle_toggle_coin_hide(self.bot, ctx.guild.id, ctx.author)
+            await ctx.reply(embed=embed, mention_author=False)
+            return
+
         member = resolve_member(ctx.guild, str(args[0]))
         if member is None:
             await ctx.reply(
@@ -73,7 +87,4 @@ class ProfileCommand(BasePrefixCommand):
                 mention_author=False,
             )
             return
-        await ctx.reply(
-            embed=build_profile_embed(self.bot, ctx.guild, member, prefix),
-            mention_author=False,
-        )
+        await self._send_card(ctx, member, auto_create=False)
