@@ -135,7 +135,7 @@ class Engine:
                 else:
                     text = f"Command `{attempted}` not found. Use `{display_prefix}help`."
                 try:
-                    await ctx.reply(text, delete_after=19.0, mention_author=False)
+                    await ctx.reply(text, delete_after=10.0, mention_author=False)
                 except discord.HTTPException:
                     pass
                 return

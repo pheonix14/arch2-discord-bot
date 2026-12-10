@@ -6,6 +6,7 @@ from discord.ext import commands
 
 from eco.service import get_eco_ledger
 from helper import build_embed
+from pagination import register_paginator
 from profile.service import handle_equip_style
 from shop.preview import render_shop_preview_png
 from shop.service import get_shop_store, handle_buy
@@ -31,6 +32,7 @@ class ShopView(discord.ui.View):
         category: str = "all",
     ):
         super().__init__(timeout=120.0)
+        register_paginator(user_id, self)
         self.bot = bot
         self.guild = guild
         self.user_id = user_id
@@ -159,9 +161,31 @@ class ShopView(discord.ui.View):
             )
 
     async def _edit_view(self, interaction: discord.Interaction) -> None:
+        if not interaction.response.is_done():
+            await interaction.response.defer()
         embed, file = self.build_current_payload(include_image=True)
         attachments = [file] if file else []
-        await interaction.response.edit_message(embed=embed, attachments=attachments, view=self)
+        await interaction.edit_original_response(embed=embed, attachments=attachments, view=self)
+
+    async def next_page(self) -> bool:
+        items = self._current_items()
+        if not items or self.message is None:
+            return False
+        self.index = (self.index + 1) % len(items)
+        embed, file = self.build_current_payload(include_image=True)
+        attachments = [file] if file else []
+        await self.message.edit(embed=embed, attachments=attachments, view=self)
+        return True
+
+    async def prev_page(self) -> bool:
+        items = self._current_items()
+        if not items or self.message is None:
+            return False
+        self.index = (self.index - 1) % len(items)
+        embed, file = self.build_current_payload(include_image=True)
+        attachments = [file] if file else []
+        await self.message.edit(embed=embed, attachments=attachments, view=self)
+        return True
 
     @discord.ui.button(label="All", style=discord.ButtonStyle.primary, row=0)
     async def cat_all_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
