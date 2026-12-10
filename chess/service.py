@@ -408,6 +408,14 @@ class DMGameView(discord.ui.View):
 
                 dest_select.callback = on_dest_select
                 self.add_item(dest_select)
+        else:
+            placeholder_select = discord.ui.Select(
+                placeholder="2. Select destination block (pick a piece first)...",
+                options=[discord.SelectOption(label="Select a piece above first", value="none")],
+                disabled=True,
+                row=1,
+            )
+            self.add_item(placeholder_select)
 
     @discord.ui.button(label="Show Board", style=discord.ButtonStyle.secondary)
     async def show_board(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
