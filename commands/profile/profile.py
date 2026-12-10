@@ -1,9 +1,10 @@
 from typing import Any
 
+import discord
 from discord.ext import commands
 
 from command import BasePrefixCommand
-from helper import build_embed, resolve_member
+from helper import build_embed, get_preference_store, resolve_member
 from profile.service import (
     build_profile_card_file,
     handle_equip_style,
@@ -29,6 +30,15 @@ class ProfileCommand(BasePrefixCommand):
         if err_embed is not None:
             await self.reply_embed(ctx, err_embed)
             return
+        if ctx.guild is not None:
+            prefs = get_preference_store(self.bot).get_prefs(ctx.guild.id, ctx.author.id, self.name)
+            if prefs["dm_enabled"]:
+                try:
+                    await ctx.author.send(file=card_file)
+                    await ctx.reply("Sent to your DMs.", mention_author=False)
+                    return
+                except discord.HTTPException:
+                    pass
         await ctx.reply(file=card_file, mention_author=False)
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:
