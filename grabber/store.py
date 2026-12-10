@@ -5,19 +5,16 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 class GrabberStore:
-    """SQLite-backed storage for grabber guild settings and active drops."""
+    """SQLite-backed storage for grabber guild settings, channel state, and active drops."""
 
     def __init__(self, db_path: str, eco_ledger: Optional[Any] = None):
         self.db_path = db_path
         self.eco_ledger = eco_ledger
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
-        self.active_drops: Dict[int, Dict[str, Any]] = {}
-        self.channel_msg_counts: Dict[int, int] = {}
-        self.channel_last_drop: Dict[int, float] = {}
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -35,6 +32,20 @@ class GrabberStore:
                     user_id INTEGER NOT NULL,
                     balance INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (guild_id, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS grabber_active_drops (
+                    channel_id INTEGER PRIMARY KEY,
+                    guild_id INTEGER NOT NULL,
+                    code TEXT NOT NULL,
+                    amount INTEGER NOT NULL,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS grabber_channel_state (
+                    channel_id INTEGER PRIMARY KEY,
+                    msg_count INTEGER NOT NULL DEFAULT 0,
+                    last_drop_at REAL NOT NULL DEFAULT 0
                 );
                 """
             )
@@ -66,13 +77,37 @@ class GrabberStore:
         return self.set_enabled(guild_id, new_state)
 
     def clear_guild_drops(self, guild_id: int) -> None:
-        to_remove = [
-            ch_id
-            for ch_id, drop in self.active_drops.items()
-            if drop.get("guild_id") == guild_id
-        ]
-        for ch_id in to_remove:
-            self.active_drops.pop(ch_id, None)
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM grabber_active_drops WHERE guild_id = ?",
+                (guild_id,),
+            )
+
+    def get_channel_state(self, channel_id: int) -> Tuple[int, float]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT msg_count, last_drop_at FROM grabber_channel_state WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+        if not row:
+            return 0, 0.0
+        return int(row["msg_count"]), float(row["last_drop_at"])
+
+    def increment_channel_msg_count(self, channel_id: int) -> int:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO grabber_channel_state (channel_id, msg_count, last_drop_at)
+                VALUES (?, 1, 0)
+                ON CONFLICT(channel_id) DO UPDATE SET msg_count = msg_count + 1
+                """,
+                (channel_id,),
+            )
+            row = conn.execute(
+                "SELECT msg_count FROM grabber_channel_state WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+        return int(row["msg_count"]) if row else 1
 
     def get_balance(self, guild_id: int, user_id: int) -> int:
         if self.eco_ledger is not None:
@@ -131,20 +166,79 @@ class GrabberStore:
         return [(int(r["user_id"]), int(r["balance"])) for r in rows]
 
     def create_drop(self, guild_id: int, channel_id: int, code: str, amount: int) -> Dict[str, Any]:
-        drop = {
+        now = time.time()
+        clean_code = code.upper()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO grabber_active_drops (channel_id, guild_id, code, amount, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(channel_id) DO UPDATE SET
+                    guild_id = excluded.guild_id,
+                    code = excluded.code,
+                    amount = excluded.amount,
+                    created_at = excluded.created_at
+                """,
+                (channel_id, guild_id, clean_code, amount, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO grabber_channel_state (channel_id, msg_count, last_drop_at)
+                VALUES (?, 0, ?)
+                ON CONFLICT(channel_id) DO UPDATE SET msg_count = 0, last_drop_at = excluded.last_drop_at
+                """,
+                (channel_id, now),
+            )
+        return {
             "guild_id": guild_id,
             "channel_id": channel_id,
-            "code": code.upper(),
+            "code": clean_code,
             "amount": amount,
-            "created_at": time.time(),
+            "created_at": now,
         }
-        self.active_drops[channel_id] = drop
-        self.channel_msg_counts[channel_id] = 0
-        self.channel_last_drop[channel_id] = drop["created_at"]
-        return drop
 
     def get_active_drop(self, channel_id: int) -> Optional[Dict[str, Any]]:
-        return self.active_drops.get(channel_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT guild_id, channel_id, code, amount, created_at FROM grabber_active_drops WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "guild_id": int(row["guild_id"]),
+            "channel_id": int(row["channel_id"]),
+            "code": row["code"],
+            "amount": int(row["amount"]),
+            "created_at": float(row["created_at"]),
+        }
 
     def pop_active_drop(self, channel_id: int) -> Optional[Dict[str, Any]]:
-        return self.active_drops.pop(channel_id, None)
+        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT guild_id, channel_id, code, amount, created_at FROM grabber_active_drops WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+            if not row:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "DELETE FROM grabber_active_drops WHERE channel_id = ?",
+                (channel_id,),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+        return {
+            "guild_id": int(row["guild_id"]),
+            "channel_id": int(row["channel_id"]),
+            "code": row["code"],
+            "amount": int(row["amount"]),
+            "created_at": float(row["created_at"]),
+        }

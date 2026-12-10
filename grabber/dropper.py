@@ -49,13 +49,11 @@ def should_spawn_drop(
     if store.get_active_drop(channel_id) is not None:
         return False
 
-    count = store.channel_msg_counts.get(channel_id, 0) + 1
-    store.channel_msg_counts[channel_id] = count
-
+    count = store.increment_channel_msg_count(channel_id)
     if count < min_messages:
         return False
 
-    last_drop = store.channel_last_drop.get(channel_id, 0.0)
+    _, last_drop = store.get_channel_state(channel_id)
     if time.time() - last_drop < cooldown_seconds:
         return False
 

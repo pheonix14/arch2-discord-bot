@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Set
 
 import discord
 from discord.ext import commands
@@ -15,6 +15,7 @@ from helper import (
 )
 from logger import setup_logger
 from plugin import PluginManager
+from reloader import WatchdogReloader, purge_feature_modules
 from slash import SlashManager
 
 
@@ -73,6 +74,7 @@ class Engine:
         self.bot.slash_manager = self.slash_manager
 
         self._synced = False
+        self.reloader = WatchdogReloader(self)
         self._register_events()
 
     def _load_env(self) -> None:
@@ -99,6 +101,7 @@ class Engine:
             if not self._synced:
                 await self.slash_manager.sync()
                 self._synced = True
+                self.reloader.start()
 
             user_label = str(self.bot.user) if self.bot.user else "Unknown"
             self.logger.info("Connected to Discord as %s", user_label)
@@ -148,6 +151,45 @@ class Engine:
         self.slash_manager.discover_and_load()
         self.logger.info("Module loading completed.")
 
+    async def apply_hot_reload(self, areas: Set[str]) -> None:
+        """Hot-reload changed plugins, commands, slash commands, or config in place."""
+        self.logger.info("Processing hot-reload for: %s", ", ".join(sorted(areas)))
+        try:
+            if "config" in areas:
+                self.config = self._load_config()
+                self.plugin_manager.config = self.config
+                self.command_manager.config = self.config
+                self.slash_manager.config = self.config
+
+            if "modules" in areas:
+                purge_feature_modules()
+                areas = areas | {"plugins", "commands", "slash_commands"}
+
+            if "plugins" in areas or "config" in areas:
+                self.plugin_manager.unload_all()
+                self.plugin_manager.discover_and_load()
+                self.plugin_manager.run_all(
+                    {
+                        "bot": self.bot,
+                        "config": self.config,
+                        "base_dir": self.base_dir,
+                    }
+                )
+
+            if "commands" in areas or "config" in areas:
+                self.command_manager.unload_all()
+                self.command_manager.discover_and_load()
+
+            if "slash_commands" in areas or "config" in areas:
+                self.slash_manager.unload_all()
+                self.slash_manager.discover_and_load()
+                if "slash_commands" in areas:
+                    await self.slash_manager.sync()
+
+            self.logger.info("Hot-reload completed without interruption.")
+        except Exception as exc:
+            self.logger.error("Hot-reload failed: %s", exc)
+
     def start(self) -> None:
         """Load modules and start the Discord bot."""
         token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
@@ -164,7 +206,8 @@ class Engine:
             self.stop()
 
     def stop(self) -> None:
-        """Cleanly unload all modules."""
+        """Cleanly unload all modules and stop watchdog."""
+        self.reloader.stop()
         self.slash_manager.unload_all()
         self.command_manager.unload_all()
         self.plugin_manager.unload_all()

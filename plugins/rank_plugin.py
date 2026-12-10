@@ -13,13 +13,22 @@ class RankPlugin(BasePlugin):
     version = "1.0.0"
     enabled = True
 
+    def on_unload(self) -> None:
+        bot = getattr(self, "_bot", None)
+        listener = getattr(self, "_listener", None)
+        if bot is not None and listener is not None:
+            bot.remove_listener(listener, "on_message")
+            bot._rank_listener_attached = False
+            self._listener = None
+
     def run(self, context: Dict[str, Any]) -> Any:
         bot = context.get("bot")
         if bot is None:
             return {"status": "skipped"}
 
-        if getattr(bot, "_rank_listener_attached", False):
-            return {"status": "already_attached"}
+        old = getattr(bot, "_rank_listener_cb", None)
+        if old is not None:
+            bot.remove_listener(old, "on_message")
 
         store = get_rank_store(bot)
         prefs_store = get_preference_store(bot)
@@ -73,6 +82,9 @@ class RankPlugin(BasePlugin):
                     self.logger.warning("Could not send level up message: %s", exc)
 
         bot.add_listener(on_message, "on_message")
+        bot._rank_listener_cb = on_message
         bot._rank_listener_attached = True
+        self._bot = bot
+        self._listener = on_message
         self.logger.info("RankPlugin message listener attached.")
         return {"status": "attached"}

@@ -13,13 +13,22 @@ class QuizPlugin(BasePlugin):
     version = "1.0.0"
     enabled = True
 
+    def on_unload(self) -> None:
+        bot = getattr(self, "_bot", None)
+        listener = getattr(self, "_listener", None)
+        if bot is not None and listener is not None:
+            bot.remove_listener(listener, "on_message")
+            bot._quiz_listener_attached = False
+            self._listener = None
+
     def run(self, context: Dict[str, Any]) -> Any:
         bot = context.get("bot")
         if bot is None:
             return {"status": "skipped"}
 
-        if getattr(bot, "_quiz_listener_attached", False):
-            return {"status": "already_attached"}
+        old = getattr(bot, "_quiz_listener_cb", None)
+        if old is not None:
+            bot.remove_listener(old, "on_message")
 
         quiz_store = get_quiz_store(bot)
         eco_ledger = get_eco_ledger(bot)
@@ -49,6 +58,9 @@ class QuizPlugin(BasePlugin):
                 self.logger.warning("Failed to send quiz winner embed: %s", exc)
 
         bot.add_listener(on_message, "on_message")
+        bot._quiz_listener_cb = on_message
         bot._quiz_listener_attached = True
+        self._bot = bot
+        self._listener = on_message
         self.logger.info("QuizPlugin message listener attached.")
         return {"status": "attached"}

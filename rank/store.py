@@ -59,6 +59,13 @@ class RankStore:
                     xp INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (guild_id, user_id, period_type, period_key)
                 );
+
+                CREATE TABLE IF NOT EXISTS rank_cooldowns (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    last_award_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, user_id)
+                );
                 """
             )
 
@@ -124,11 +131,21 @@ class RankStore:
 
     def can_award_xp(self, guild_id: int, user_id: int, cooldown_seconds: int) -> bool:
         now = time.time()
-        key = (guild_id, user_id)
-        last = self._cooldowns.get(key, 0.0)
-        if now - last < cooldown_seconds:
-            return False
-        self._cooldowns[key] = now
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_award_at FROM rank_cooldowns WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            ).fetchone()
+            if row and (now - float(row["last_award_at"])) < cooldown_seconds:
+                return False
+            conn.execute(
+                """
+                INSERT INTO rank_cooldowns (guild_id, user_id, last_award_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(guild_id, user_id) DO UPDATE SET last_award_at = excluded.last_award_at
+                """,
+                (guild_id, user_id, now),
+            )
         return True
 
     def add_xp(
