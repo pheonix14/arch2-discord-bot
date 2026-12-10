@@ -7,7 +7,12 @@ import discord
 from discord.ext import commands
 
 from command import CommandManager
-from helper import resolve_message_prefixes
+from helper import (
+    get_active_prefix,
+    is_guild_admin,
+    resolve_message_prefixes,
+    suggest_command,
+)
 from logger import setup_logger
 from plugin import PluginManager
 from slash import SlashManager
@@ -108,6 +113,26 @@ class Engine:
         @self.bot.event
         async def on_command_error(ctx: commands.Context, error: commands.CommandError) -> None:
             if isinstance(error, commands.CommandNotFound):
+                attempted = (ctx.invoked_with or "").strip()
+                if not attempted or not any(ch.isalnum() for ch in attempted):
+                    return
+                guild_id = ctx.guild.id if ctx.guild else None
+                display_prefix = ctx.prefix or get_active_prefix(self.bot, guild_id)
+                if display_prefix.startswith("<@"):
+                    display_prefix = get_active_prefix(self.bot, guild_id)
+                suggestion = suggest_command(
+                    self.command_manager,
+                    attempted,
+                    is_admin=is_guild_admin(ctx.author),
+                )
+                if suggestion:
+                    text = f"Did you mean `{display_prefix}{suggestion}`?"
+                else:
+                    text = f"Command `{attempted}` not found. Use `{display_prefix}help`."
+                try:
+                    await ctx.reply(text, delete_after=19.0, mention_author=False)
+                except discord.HTTPException:
+                    pass
                 return
             self.logger.error(
                 "Command error in '%s': %s",

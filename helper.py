@@ -1,4 +1,5 @@
 import base64
+import difflib
 import importlib.util
 import inspect
 import math
@@ -382,6 +383,33 @@ def resolve_message_prefixes(bot: commands.Bot, message: discord.Message) -> Lis
 def is_command_message(bot: commands.Bot, message: discord.Message) -> bool:
     """Return True if message begins with any active bot prefix."""
     return any(message.content.startswith(p) for p in resolve_message_prefixes(bot, message))
+
+
+def suggest_command(
+    command_manager: Any,
+    attempted: str,
+    is_admin: bool = False,
+) -> Optional[str]:
+    """Return the closest visible command name for an unrecognized command."""
+    clean = attempted.strip().lower()
+    if not clean:
+        return None
+
+    cmds: Dict[str, Any] = getattr(command_manager, "commands", {})
+    alias_to_name: Dict[str, str] = {}
+    for cmd in cmds.values():
+        if getattr(cmd, "hidden", False):
+            continue
+        if getattr(cmd, "admin_only", False) and not is_admin:
+            continue
+        alias_to_name[cmd.name.lower()] = cmd.name
+        for alias in getattr(cmd, "aliases", []):
+            alias_to_name[alias.lower()] = cmd.name
+
+    matches = difflib.get_close_matches(clean, list(alias_to_name.keys()), n=1, cutoff=0.55)
+    if not matches:
+        return None
+    return alias_to_name[matches[0]]
 
 
 def is_guild_admin(member: discord.abc.User) -> bool:
