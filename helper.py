@@ -392,6 +392,39 @@ def is_guild_admin(member: discord.abc.User) -> bool:
     return perms.administrator or perms.manage_guild
 
 
+def _append_chunked_fields(
+    fields: List[Tuple[str, str, bool]],
+    title: str,
+    lines: List[str],
+    max_len: int = 1000,
+) -> None:
+    """Append lines across one or more embed fields, keeping each <= max_len chars."""
+    if not lines:
+        fields.append((title, "None loaded", False))
+        return
+
+    chunks: List[str] = []
+    current: List[str] = []
+    current_len = 0
+
+    for line in lines:
+        line_len = len(line) + (1 if current else 0)
+        if current and current_len + line_len > max_len:
+            chunks.append("\n".join(current))
+            current = [line]
+            current_len = len(line)
+        else:
+            current.append(line)
+            current_len += line_len
+
+    if current:
+        chunks.append("\n".join(current))
+
+    for idx, chunk in enumerate(chunks):
+        label = title if idx == 0 else f"{title} ({idx + 1})"
+        fields.append((label, chunk, False))
+
+
 def build_help_embed(
     bot: commands.Bot,
     prefix: str,
@@ -453,6 +486,10 @@ def build_help_embed(
         if not getattr(cmd, "hidden", False) and not getattr(cmd, "admin_only", False)
     ]
 
+    help_fields: List[Tuple[str, str, bool]] = []
+    _append_chunked_fields(help_fields, "Prefix Commands", prefix_lines)
+    _append_chunked_fields(help_fields, "Slash Commands", slash_lines)
+
     bot_name = bot.user.name if bot.user else "Archy"
     return build_embed(
         title=f"{bot_name} Help",
@@ -460,18 +497,7 @@ def build_help_embed(
             f"Use `{prefix}<command>`, `archy <command>`, or mention `{bot_name}`.\n"
             f"Use `{prefix}help <command>` or `/help <command>` for details."
         ),
-        fields=[
-            (
-                "Prefix Commands",
-                "\n".join(prefix_lines) if prefix_lines else "None loaded",
-                False,
-            ),
-            (
-                "Slash Commands",
-                "\n".join(slash_lines) if slash_lines else "None loaded",
-                False,
-            ),
-        ],
+        fields=help_fields,
     )
 
 
@@ -503,25 +529,14 @@ def build_admin_help_embed(
         f"`{prefix}prefix <new_prefix | reset>` / `/prefix`",
     ]
 
+    admin_fields: List[Tuple[str, str, bool]] = []
+    _append_chunked_fields(admin_fields, "Admin Prefix Commands", admin_prefix)
+    _append_chunked_fields(admin_fields, "Admin Slash Commands", admin_slash)
+    _append_chunked_fields(admin_fields, "Admin Subcommands", admin_subcommands)
+
     bot_name = bot.user.name if bot.user else "Archy"
     return build_embed(
         title=f"{bot_name} Admin Commands",
         description="Server administration commands (Manage Server / Administrator).",
-        fields=[
-            (
-                "Admin Prefix Commands",
-                "\n".join(admin_prefix) if admin_prefix else "None",
-                False,
-            ),
-            (
-                "Admin Slash Commands",
-                "\n".join(admin_slash) if admin_slash else "None",
-                False,
-            ),
-            (
-                "Admin Subcommands",
-                "\n".join(admin_subcommands),
-                False,
-            ),
-        ],
+        fields=admin_fields,
     )
