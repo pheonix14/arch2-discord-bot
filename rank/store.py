@@ -40,7 +40,7 @@ class RankStore:
                 """
                 CREATE TABLE IF NOT EXISTS guild_settings (
                     guild_id INTEGER PRIMARY KEY,
-                    enabled INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
                     channels TEXT NOT NULL DEFAULT '[]'
                 );
 
@@ -76,7 +76,7 @@ class RankStore:
                 (guild_id,),
             ).fetchone()
         if not row:
-            return {"enabled": False, "channels": []}
+            return {"enabled": True, "channels": []}
         try:
             channels = json.loads(row["channels"])
         except Exception:

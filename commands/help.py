@@ -22,7 +22,8 @@ class HelpCommand(BasePrefixCommand):
     category = "Core"
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:
-        query = args[0] if args else None
+        tokens = [str(a).strip() for a in args if str(a).strip() not in ("--", "-")]
+        query = tokens[0] if tokens else None
         guild_id = ctx.guild.id if ctx.guild else None
         prefix = get_active_prefix(self.bot, guild_id)
         command_manager = getattr(self.bot, "command_manager", None)

@@ -39,7 +39,16 @@ class ProfileCommand(BasePrefixCommand):
                     return
                 except discord.HTTPException:
                     pass
-        await ctx.reply(file=card_file, mention_author=False)
+        try:
+            await ctx.reply(file=card_file, mention_author=False)
+        except discord.Forbidden:
+            await ctx.reply(
+                embed=build_embed(
+                    "Missing Permission",
+                    "I need the `Attach Files` permission in this channel to send your PNG profile card.",
+                ),
+                mention_author=False,
+            )
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:
         if ctx.guild is None:

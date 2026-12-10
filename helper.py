@@ -153,6 +153,7 @@ def get_minimal_permissions() -> discord.Permissions:
         send_messages=True,
         send_messages_in_threads=True,
         embed_links=True,
+        attach_files=True,
         read_message_history=True,
     )
 
@@ -469,9 +470,19 @@ def build_help_embed(
     slash_cmds: Dict[str, Any] = getattr(slash_manager, "commands", {})
 
     if query:
-        key = query.lower().lstrip("/").lstrip(prefix)
+        key = query.strip().lower().lstrip("/").lstrip("-")
+        if key.startswith(prefix.lower()):
+            key = key[len(prefix):]
+
         p_cmd = prefix_cmds.get(key)
-        s_cmd = slash_cmds.get(key)
+        if p_cmd is None:
+            for candidate in prefix_cmds.values():
+                if key in [a.lower() for a in getattr(candidate, "aliases", [])]:
+                    p_cmd = candidate
+                    break
+
+        resolved_name = p_cmd.name if p_cmd else key
+        s_cmd = slash_cmds.get(resolved_name) or slash_cmds.get(key)
         if p_cmd and (
             getattr(p_cmd, "hidden", False)
             or (getattr(p_cmd, "admin_only", False) and not is_admin)
@@ -502,7 +513,7 @@ def build_help_embed(
         fields.append(("Category", category, True))
 
         return build_embed(
-            title=f"Command: {key}",
+            title=f"Command: {resolved_name}",
             description=description,
             color=HELP_RED,
             fields=fields,
