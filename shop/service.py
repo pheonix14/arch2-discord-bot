@@ -70,6 +70,15 @@ def handle_buy(
             description=f"No available shop item matched `{item_query}`.",
         )
 
+    max_qty = int(item.get("max_quantity", 0))
+    if max_qty > 0:
+        current_qty = shop_store.get_item_quantity(guild_id, user.id, item["item_id"])
+        if current_qty + quantity > max_qty:
+            return build_embed(
+                title="Purchase Limit Reached",
+                description=f"You can only own {max_qty} of **{item['name']}** (`{item['item_id']}`).",
+            )
+
     total_cost = item["price"] * quantity
     try:
         acc = eco_ledger.debit(

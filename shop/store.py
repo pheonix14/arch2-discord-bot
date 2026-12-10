@@ -11,6 +11,7 @@ DEFAULT_SHOP_ITEMS = [
         300,
         "Clean monospace font style for your profile card.",
         "font",
+        0,
         1,
     ),
     (
@@ -19,6 +20,7 @@ DEFAULT_SHOP_ITEMS = [
         450,
         "Editorial serif font style for your profile card.",
         "font",
+        0,
         1,
     ),
     (
@@ -27,6 +29,7 @@ DEFAULT_SHOP_ITEMS = [
         650,
         "Sharp condensed font style for your profile card.",
         "font",
+        0,
         1,
     ),
     (
@@ -35,6 +38,7 @@ DEFAULT_SHOP_ITEMS = [
         400,
         "Dark obsidian grid background for your profile card.",
         "background",
+        0,
         1,
     ),
     (
@@ -43,6 +47,7 @@ DEFAULT_SHOP_ITEMS = [
         600,
         "Deep midnight gradient background for your profile card.",
         "background",
+        0,
         1,
     ),
     (
@@ -51,22 +56,34 @@ DEFAULT_SHOP_ITEMS = [
         800,
         "Forest emerald geometric background for your profile card.",
         "background",
+        0,
         1,
     ),
     (
         "secret_1",
         "Secret One",
-        500,
-        "A mysterious sealed element. Future functionality will be added later.",
+        777,
+        "Mystery element to be revealed later. Limit: 1 per user.",
         "secret",
+        1,
         1,
     ),
     (
         "secret_2",
         "Secret Two",
-        1200,
-        "A second encrypted element. Future functionality will be added later.",
+        777,
+        "Mystery element to be revealed later. Limit: 1 per user.",
         "secret",
+        1,
+        1,
+    ),
+    (
+        "secret_3",
+        "Secret Three",
+        777,
+        "Mystery element to be revealed later. Limit: 1 per user.",
+        "secret",
+        1,
         1,
     ),
 ]
@@ -85,7 +102,7 @@ class ShopStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -99,6 +116,7 @@ class ShopStore:
                     price INTEGER NOT NULL CHECK(price > 0),
                     description TEXT NOT NULL DEFAULT '',
                     category TEXT NOT NULL DEFAULT 'general',
+                    max_quantity INTEGER NOT NULL DEFAULT 0,
                     enabled INTEGER NOT NULL DEFAULT 1
                 );
 
@@ -121,16 +139,38 @@ class ShopStore:
                 conn.execute(
                     "ALTER TABLE shop_items ADD COLUMN category TEXT NOT NULL DEFAULT 'general'"
                 )
+            if "max_quantity" not in cols:
+                conn.execute(
+                    "ALTER TABLE shop_items ADD COLUMN max_quantity INTEGER NOT NULL DEFAULT 0"
+                )
 
-            for item_id, name, price, desc, category, enabled in DEFAULT_SHOP_ITEMS:
+            for item_id, name, price, desc, category, max_qty, enabled in DEFAULT_SHOP_ITEMS:
                 conn.execute(
                     """
-                    INSERT INTO shop_items (item_id, name, price, description, category, enabled)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(item_id) DO UPDATE SET category = excluded.category
+                    INSERT INTO shop_items
+                        (item_id, name, price, description, category, max_quantity, enabled)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(item_id) DO UPDATE SET
+                        name = excluded.name,
+                        price = excluded.price,
+                        description = excluded.description,
+                        category = excluded.category,
+                        max_quantity = excluded.max_quantity
                     """,
-                    (item_id, name, price, desc, category, enabled),
+                    (item_id, name, price, desc, category, max_qty, enabled),
                 )
+
+    @staticmethod
+    def _row_to_item(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "item_id": row["item_id"],
+            "name": row["name"],
+            "price": int(row["price"]),
+            "description": row["description"],
+            "category": row["category"],
+            "max_quantity": int(row["max_quantity"]),
+            "enabled": bool(row["enabled"]),
+        }
 
     def list_items(
         self,
@@ -147,67 +187,65 @@ class ShopStore:
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = (
-            f"SELECT item_id, name, price, description, category, enabled "
+            f"SELECT item_id, name, price, description, category, max_quantity, enabled "
             f"FROM shop_items {where} ORDER BY category ASC, price ASC, item_id ASC"
         )
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
-        return [
-            {
-                "item_id": r["item_id"],
-                "name": r["name"],
-                "price": int(r["price"]),
-                "description": r["description"],
-                "category": r["category"],
-                "enabled": bool(r["enabled"]),
-            }
-            for r in rows
-        ]
+        return [self._row_to_item(r) for r in rows]
 
     def get_item(self, item_id: str) -> Optional[Dict[str, Any]]:
         clean_id = item_id.strip().lower()
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT item_id, name, price, description, category, enabled
+                SELECT item_id, name, price, description, category, max_quantity, enabled
                 FROM shop_items
                 WHERE lower(item_id) = ? OR lower(name) = ?
                 """,
                 (clean_id, clean_id),
             ).fetchone()
-        if not row:
-            return None
-        return {
-            "item_id": row["item_id"],
-            "name": row["name"],
-            "price": int(row["price"]),
-            "description": row["description"],
-            "category": row["category"],
-            "enabled": bool(row["enabled"]),
-        }
+        return self._row_to_item(row) if row else None
 
     def add_inventory(self, guild_id: int, user_id: int, item_id: str, quantity: int) -> int:
         if quantity <= 0:
             raise ShopError("Quantity must be greater than zero.")
         now = time.time()
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO user_inventory (guild_id, user_id, item_id, quantity, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(guild_id, user_id, item_id)
-                DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at
-                """,
-                (guild_id, user_id, item_id, quantity, now),
-            )
-            row = conn.execute(
-                """
-                SELECT quantity FROM user_inventory
-                WHERE guild_id = ? AND user_id = ? AND item_id = ?
-                """,
-                (guild_id, user_id, item_id),
-            ).fetchone()
-        return int(row["quantity"]) if row else quantity
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                item_row = conn.execute(
+                    "SELECT max_quantity FROM shop_items WHERE item_id = ?",
+                    (item_id,),
+                ).fetchone()
+                max_qty = int(item_row["max_quantity"]) if item_row else 0
+
+                inv_row = conn.execute(
+                    """
+                    SELECT quantity FROM user_inventory
+                    WHERE guild_id = ? AND user_id = ? AND item_id = ?
+                    """,
+                    (guild_id, user_id, item_id),
+                ).fetchone()
+                current_qty = int(inv_row["quantity"]) if inv_row else 0
+
+                if max_qty > 0 and (current_qty + quantity) > max_qty:
+                    raise ShopError(f"You can only own {max_qty} of `{item_id}`.")
+
+                conn.execute(
+                    """
+                    INSERT INTO user_inventory (guild_id, user_id, item_id, quantity, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(guild_id, user_id, item_id)
+                    DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at
+                    """,
+                    (guild_id, user_id, item_id, quantity, now),
+                )
+                conn.execute("COMMIT")
+                return current_qty + quantity
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
     def get_item_quantity(self, guild_id: int, user_id: int, item_id: str) -> int:
         with self._connect() as conn:

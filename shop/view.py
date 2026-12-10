@@ -64,8 +64,12 @@ class ShopView(discord.ui.View):
             owned_qty = self.shop_store.get_item_quantity(
                 self.guild.id, self.user_id, item["item_id"]
             )
+            max_qty = int(item.get("max_quantity", 0))
+            at_limit = max_qty > 0 and owned_qty >= max_qty
+            self.buy_btn.disabled = at_limit
             self.equip_btn.disabled = not (is_style and owned_qty > 0)
         else:
+            self.buy_btn.disabled = True
             self.equip_btn.disabled = True
 
         self.cat_all_btn.style = (
