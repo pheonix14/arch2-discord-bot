@@ -42,6 +42,7 @@ class ChessGame:
     finished: bool = False
     is_ai: bool = False
     ai_difficulty: str = "medium"
+    pending_from: dict[int, int] = field(default_factory=dict)
 
     def is_player(self, user_id: int) -> bool:
         return user_id in (self.white_id, self.black_id)
@@ -121,18 +122,27 @@ def get_chess_manager(bot: discord.Client) -> ChessManager:
 
 
 def parse_move(board, text: str):
-    """Parse SAN (e.g. e4, Nf3, O-O) or UCI (e.g. e2e4, e7e8q) move."""
+    """Parse SAN (e.g. e4, Nf3, O-O), UCI (e2e4), or two-square address (e.g. c3 c4, e2 to e4)."""
     cleaned = text.strip()
     try:
         return board.parse_san(cleaned)
     except Exception:
         pass
-    try:
-        move = pychess.Move.from_uci(cleaned.lower())
-        if move in board.legal_moves:
-            return move
-    except Exception:
-        pass
+
+    normalized = cleaned.lower().replace("->", " ").replace("-", " ")
+    parts = [p for p in normalized.split() if p != "to"]
+    if len(parts) == 2 and len(parts[0]) == 2 and len(parts[1]) == 2:
+        uci_str = parts[0] + parts[1]
+    else:
+        uci_str = cleaned.lower().replace(" ", "")
+
+    for candidate in (uci_str, f"{uci_str}q"):
+        try:
+            move = pychess.Move.from_uci(candidate)
+            if move in board.legal_moves:
+                return move
+        except Exception:
+            pass
     return None
 
 
@@ -159,7 +169,9 @@ def _build_game_embed(
     if status_note:
         desc_lines.append(f"\n{status_note}")
     if not game.finished and turn_id == viewer_id:
-        desc_lines.append("\nType your move directly here (e.g. `e4`, `Nf3`, `O-O`, `e2e4`).")
+        desc_lines.append(
+            "\nClick a piece button below **or** type your move (e.g. `e2 e4`, `c3` then `c4`, `e4`, `Nf3`)."
+        )
 
     embed = build_embed("Real-Time Chess (DM)", "\n".join(desc_lines))
     embed.set_image(url="attachment://board.png")
@@ -207,6 +219,7 @@ async def send_board_to_player(
     game: ChessGame,
     player_id: int,
     status_note: Optional[str] = None,
+    selected_from: Optional[int] = None,
 ) -> bool:
     if player_id == 0:
         return True
@@ -217,7 +230,13 @@ async def send_board_to_player(
         except Exception:
             return False
 
-    embed, file, view = _build_dm_payload(bot, game, player_id, status_note=status_note)
+    embed, file, view = _build_dm_payload(
+        bot,
+        game,
+        player_id,
+        status_note=status_note,
+        selected_from=selected_from,
+    )
 
     try:
         await user.send(embed=embed, file=file, view=view)
@@ -269,10 +288,43 @@ async def process_dm_move(
     if game.current_turn_id() != player_id:
         return False, "It is not your turn yet."
 
+    cleaned = move_text.strip().lower()
+    if len(cleaned) == 2 and cleaned in pychess.SQUARE_NAMES:
+        sq = pychess.SQUARE_NAMES.index(cleaned)
+        if player_id in game.pending_from:
+            from_sq = game.pending_from[player_id]
+            combined = f"{pychess.square_name(from_sq)}{cleaned}"
+            combined_move = parse_move(game.board, combined)
+            if combined_move is not None:
+                move_text = combined
+            elif any(m.from_square == sq for m in game.board.legal_moves):
+                game.pending_from[player_id] = sq
+                await send_board_to_player(
+                    bot,
+                    game,
+                    player_id,
+                    status_note=f"Selected **{cleaned}** — now type destination square (e.g. `c4`) or click a button:",
+                    selected_from=sq,
+                )
+                return True, None
+        elif any(m.from_square == sq for m in game.board.legal_moves):
+            game.pending_from[player_id] = sq
+            await send_board_to_player(
+                bot,
+                game,
+                player_id,
+                status_note=f"Selected **{cleaned}** — now type destination square (e.g. `c4`) or click a button:",
+                selected_from=sq,
+            )
+            return True, None
+
     move = parse_move(game.board, move_text)
     if move is None:
-        return False, f"Invalid or illegal move: `{move_text}`. Try SAN (e.g. `e4`, `Nf3`) or UCI (e.g. `e2e4`)."
+        return False, (
+            f"Invalid or illegal move: `{move_text}`. Try `e2 e4`, `c3` then `c4`, SAN (`e4`, `Nf3`), or UCI (`e2e4`)."
+        )
 
+    game.pending_from.pop(player_id, None)
     san = game.board.san(move)
     game.board.push(move)
     game.moves.append(san)
