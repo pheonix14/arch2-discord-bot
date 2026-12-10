@@ -36,4 +36,8 @@ class ShopCommand(BasePrefixCommand):
             prefix=prefix,
             category=category,
         )
-        await ctx.reply(embed=view.build_current_embed(), view=view, mention_author=False)
+        embed, preview_file = view.build_current_payload(include_image=True)
+        if preview_file is not None:
+            await ctx.reply(embed=embed, file=preview_file, view=view, mention_author=False)
+        else:
+            await ctx.reply(embed=embed, view=view, mention_author=False)

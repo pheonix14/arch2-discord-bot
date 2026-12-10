@@ -35,9 +35,10 @@ class ShopSlashCommand(BaseSlashCommand):
                 prefix=prefix,
                 category=category or "all",
             )
-            await interaction.response.send_message(
-                embed=view.build_current_embed(),
-                view=view,
-            )
+            embed, preview_file = view.build_current_payload(include_image=True)
+            if preview_file is not None:
+                await interaction.response.send_message(embed=embed, file=preview_file, view=view)
+            else:
+                await interaction.response.send_message(embed=embed, view=view)
 
         return shop_callback

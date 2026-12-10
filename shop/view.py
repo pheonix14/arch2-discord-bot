@@ -1,4 +1,5 @@
-from typing import Any, Dict, List
+import os
+from typing import Any, Dict, List, Optional, Tuple
 
 import discord
 from discord.ext import commands
@@ -6,6 +7,7 @@ from discord.ext import commands
 from eco.service import get_eco_ledger
 from helper import build_embed
 from profile.service import handle_equip_style
+from shop.preview import render_shop_preview_png
 from shop.service import get_shop_store, handle_buy
 
 
@@ -18,7 +20,7 @@ CATEGORY_LABELS = {
 
 
 class ShopView(discord.ui.View):
-    """Interactive paginated shop view with arrow keys, category buttons, Buy, and Equip."""
+    """Interactive paginated shop view with live PNG product demos and arrow keys."""
 
     def __init__(
         self,
@@ -56,7 +58,6 @@ class ShopView(discord.ui.View):
         many_items = len(self.items) > 1
         self.prev_btn.disabled = not many_items
         self.next_btn.disabled = not many_items
-        self.buy_btn.disabled = not has_items
 
         if has_items:
             item = self._current_item()
@@ -86,31 +87,49 @@ class ShopView(discord.ui.View):
         )
 
     def build_current_embed(self) -> discord.Embed:
+        embed, _ = self.build_current_payload(include_image=False)
+        return embed
+
+    def build_current_payload(
+        self, include_image: bool = True
+    ) -> Tuple[discord.Embed, Optional[discord.File]]:
         self._refresh_items()
         self._sync_button_states()
         wallet = self.eco_ledger.get_account(self.guild.id, self.user_id)["wallet"]
         cat_label = CATEGORY_LABELS.get(self.category, "Shop")
 
         if not self.items:
-            return build_embed(
-                title=f"Archy Shop - {cat_label}",
-                description="No items available in this category.",
-                footer=f"Wallet: {wallet} AC",
+            return (
+                build_embed(
+                    title=f"Archy Market - {cat_label}",
+                    description="No items available in this category.",
+                    footer=f"Wallet: {wallet} AC",
+                ),
+                None,
             )
 
         item = self._current_item()
         owned = self.shop_store.get_item_quantity(self.guild.id, self.user_id, item["item_id"])
-        return build_embed(
-            title=f"Archy Shop - {cat_label}",
-            description=f"**{item['name']}** (`{item['item_id']}`)\n{item['description']}",
+        embed = build_embed(
+            title=f"Archy Market - {cat_label}",
+            description=f"**{item['name']}** (`{item['item_id']}`) - {item['price']} AC",
             fields=[
-                ("Price", f"{item['price']} AC", True),
-                ("Category", item["category"].title(), True),
                 ("Owned", f"{owned}", True),
-                ("Your Wallet", f"{wallet} AC", True),
+                ("Wallet", f"{wallet} AC", True),
             ],
             footer=f"Item {self.index + 1} of {len(self.items)} | Use < and > to browse",
         )
+
+        if not include_image:
+            return embed, None
+
+        engine = getattr(self.bot, "engine", None)
+        base_dir = getattr(engine, "base_dir", os.getcwd())
+        bg_path = os.path.join(base_dir, "assets", "profile_bg.jpeg")
+        buf = render_shop_preview_png(item, bg_path)
+        file = discord.File(buf, filename="shop_preview.png")
+        embed.set_image(url="attachment://shop_preview.png")
+        return embed, file
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.user_id:
@@ -139,41 +158,46 @@ class ShopView(discord.ui.View):
                 ephemeral=True,
             )
 
+    async def _edit_view(self, interaction: discord.Interaction) -> None:
+        embed, file = self.build_current_payload(include_image=True)
+        attachments = [file] if file else []
+        await interaction.response.edit_message(embed=embed, attachments=attachments, view=self)
+
     @discord.ui.button(label="All", style=discord.ButtonStyle.primary, row=0)
     async def cat_all_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         self.category = "all"
         self.index = 0
-        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+        await self._edit_view(interaction)
 
     @discord.ui.button(label="Fonts", style=discord.ButtonStyle.secondary, row=0)
     async def cat_font_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         self.category = "font"
         self.index = 0
-        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+        await self._edit_view(interaction)
 
     @discord.ui.button(label="Backgrounds", style=discord.ButtonStyle.secondary, row=0)
     async def cat_bg_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         self.category = "background"
         self.index = 0
-        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+        await self._edit_view(interaction)
 
     @discord.ui.button(label="Secrets", style=discord.ButtonStyle.secondary, row=0)
     async def cat_secret_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         self.category = "secret"
         self.index = 0
-        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+        await self._edit_view(interaction)
 
     @discord.ui.button(label="<", style=discord.ButtonStyle.secondary, row=1)
     async def prev_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         if self.items:
             self.index = (self.index - 1) % len(self.items)
-        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+        await self._edit_view(interaction)
 
     @discord.ui.button(label=">", style=discord.ButtonStyle.secondary, row=1)
     async def next_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         if self.items:
             self.index = (self.index + 1) % len(self.items)
-        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+        await self._edit_view(interaction)
 
     @discord.ui.button(label="Buy", style=discord.ButtonStyle.success, row=1)
     async def buy_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
@@ -189,7 +213,7 @@ class ShopView(discord.ui.View):
             item_query=item["item_id"],
             quantity=1,
         )
-        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+        await self._edit_view(interaction)
         await interaction.followup.send(embed=result_embed, ephemeral=True)
 
     @discord.ui.button(label="Equip", style=discord.ButtonStyle.primary, row=1)
