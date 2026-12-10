@@ -40,3 +40,12 @@ Commands can be invoked with:
 ## Storage & Optional Supabase
 - `SUPABASE_URL` and `SUPABASE_KEY` are **optional**.
 - If no Supabase credentials are provided, the bot automatically uses **local JSON storage** (`storage/`) for all data (chess ranks, game filters, etc.).
+
+## Bot Invite Link & Required Permissions
+Use this OAuth2 URL template (replace `<YOUR_CLIENT_ID>` with your Application ID from the Discord Developer Portal, or run `/invite` / `!invite`):
+```text
+https://discord.com/oauth2/authorize?client_id=<YOUR_CLIENT_ID>&scope=bot+applications.commands&permissions=274878295104
+```
+- **Scopes**: `bot`, `applications.commands`
+- **Permissions (`274878295104`)**: View Channels, Send Messages, Send Messages in Threads, Manage Messages, Embed Links, Attach Files, Read Message History, Add Reactions, Use External Emojis.
+- **Privileged Gateway Intent**: Enable **Message Content Intent** under **Bot** settings for `@Archy` and prefix commands.

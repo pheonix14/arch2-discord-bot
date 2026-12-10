@@ -2,7 +2,13 @@ from typing import Any, Dict
 
 import discord
 
-from chess.service import get_chess_manager, process_dm_move
+from chess.ranks import record_chess_result
+from chess.service import (
+    broadcast_game_state,
+    get_chess_manager,
+    process_dm_move,
+    send_board_to_player,
+)
 from helper import is_command_message
 from plugin import BasePlugin
 
@@ -39,6 +45,23 @@ class ChessPlugin(BasePlugin):
             manager = get_chess_manager(bot)
             game = manager.get_game(message.author.id)
             if game is None or game.finished:
+                return
+
+            lowered = message.content.strip().lower()
+            if lowered in ("resign", "chess resign"):
+                winner_id = game.opponent_id(message.author.id)
+                manager.end_game(game)
+                record_chess_result(game.white_id, game.black_id, winner_id=winner_id)
+                await message.reply("You resigned the chess match.", mention_author=False)
+                await broadcast_game_state(
+                    bot,
+                    game,
+                    status_note=f"**<@{message.author.id}> resigned. <@{winner_id}> wins!**",
+                )
+                return
+
+            if lowered in ("board", "chess board"):
+                await send_board_to_player(bot, game, message.author.id)
                 return
 
             ok, err = await process_dm_move(bot, game, message.author.id, message.content)

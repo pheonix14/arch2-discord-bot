@@ -145,6 +145,7 @@ class ChessCommand(BasePrefixCommand):
             winner_id = game.opponent_id(ctx.author.id)
             manager.end_game(game)
             record_chess_result(game.white_id, game.black_id, winner_id=winner_id)
+            await ctx.reply("You resigned the chess match.", mention_author=False)
             await broadcast_game_state(
                 self.bot,
                 game,

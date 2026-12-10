@@ -152,9 +152,12 @@ def get_minimal_permissions() -> discord.Permissions:
         view_channel=True,
         send_messages=True,
         send_messages_in_threads=True,
+        manage_messages=True,
         embed_links=True,
         attach_files=True,
         read_message_history=True,
+        add_reactions=True,
+        use_external_emojis=True,
     )
 
 
@@ -203,7 +206,7 @@ def build_invite_embed(bot: commands.Bot) -> discord.Embed:
         fields=[
             (
                 "Requested Permissions",
-                "View Channels, Send Messages, Send Messages in Threads, Embed Links, Read Message History",
+                "View Channels, Send Messages, Send Messages in Threads, Manage Messages, Embed Links, Attach Files, Read Message History, Add Reactions, Use External Emojis",
                 False,
             ),
             ("Invite URL", url, False),
