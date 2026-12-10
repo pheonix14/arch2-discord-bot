@@ -1,0 +1,527 @@
+import base64
+import importlib.util
+import inspect
+import math
+import os
+import re
+import sqlite3
+import time
+from typing import Any, Dict, List, Optional, Tuple, Type
+
+import discord
+from discord.ext import commands
+
+
+def discover_python_files(root_dir: str) -> List[Tuple[str, str]]:
+    """Recursively find .py files under root_dir, returning (module_key, path)."""
+    os.makedirs(root_dir, exist_ok=True)
+    discovered: List[Tuple[str, str]] = []
+
+    for current_root, dirs, files in os.walk(root_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("_") and d != "__pycache__")
+        for filename in sorted(files):
+            if not filename.endswith(".py") or filename.startswith("_"):
+                continue
+            full_path = os.path.join(current_root, filename)
+            rel_path = os.path.relpath(full_path, root_dir)
+            module_key = rel_path[:-3].replace(os.sep, ".")
+            discovered.append((module_key, full_path))
+
+    return discovered
+
+
+def load_subclasses_from_file(
+    file_path: str,
+    module_prefix: str,
+    module_key: str,
+    base_class: Type[Any],
+    logger: Any,
+) -> List[Type[Any]]:
+    """Import a module file and return all concrete subclasses of base_class."""
+    full_module_name = f"{module_prefix}.{module_key}"
+    spec = importlib.util.spec_from_file_location(full_module_name, file_path)
+    if spec is None or spec.loader is None:
+        logger.warning("Could not create module spec for %s", file_path)
+        return []
+
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        logger.error("Failed to import %s: %s", full_module_name, exc)
+        return []
+
+    classes: List[Type[Any]] = []
+    for _, obj in inspect.getmembers(module, inspect.isclass):
+        if (
+            issubclass(obj, base_class)
+            and obj is not base_class
+            and not inspect.isabstract(obj)
+        ):
+            classes.append(obj)
+    return classes
+
+
+def format_uptime(start_time: float) -> str:
+    """Format elapsed seconds since start_time into a readable duration string."""
+    elapsed = max(0, int(time.time() - start_time))
+    days, rem = divmod(elapsed, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+
+    parts: List[str] = []
+    if days:
+        parts.append(f"{days}d")
+    if hours or parts:
+        parts.append(f"{hours}h")
+    if minutes or parts:
+        parts.append(f"{minutes}m")
+    parts.append(f"{seconds}s")
+    return " ".join(parts)
+
+
+def get_latency_ms(bot: commands.Bot) -> Optional[int]:
+    """Return rounded gateway latency in milliseconds, or None if unavailable."""
+    if bot.latency is None or math.isnan(bot.latency):
+        return None
+    return round(bot.latency * 1000)
+
+
+def build_embed(
+    title: str,
+    description: str = "",
+    color: int = 0x2B2D31,
+    fields: Optional[List[Tuple[str, str, bool]]] = None,
+    footer: Optional[str] = None,
+) -> discord.Embed:
+    """Create a standardized Discord embed without emojis."""
+    embed = discord.Embed(title=title, description=description, color=color)
+    if fields:
+        for name, value, inline in fields:
+            embed.add_field(name=name, value=value, inline=inline)
+    if footer:
+        embed.set_footer(text=footer)
+    return embed
+
+
+def build_ping_embed(bot: commands.Bot, start_time: float) -> discord.Embed:
+    """Build the embed for the ping command."""
+    latency_ms = get_latency_ms(bot)
+    latency_text = f"{latency_ms} ms" if latency_ms is not None else "N/A"
+    uptime = format_uptime(start_time)
+    return build_embed(
+        title="Pong",
+        description="Bot connection metrics.",
+        fields=[
+            ("Gateway Latency", latency_text, True),
+            ("Uptime", uptime, True),
+        ],
+        footer="Status: Online",
+    )
+
+
+def build_start_embed(bot: commands.Bot, prefix: str) -> discord.Embed:
+    """Build the embed for the start command."""
+    bot_name = bot.user.name if bot.user else "Archy"
+    return build_embed(
+        title=f"{bot_name} Ready",
+        description=(
+            f"{bot_name} is active and running.\n"
+            f"Use `{prefix}help` or `/help` to view available commands."
+        ),
+        fields=[
+            ("Prefix", f"`{prefix}`", True),
+            ("Slash Commands", "Enabled", True),
+            ("Quick Check", f"`{prefix}ping` or `/ping`", False),
+        ],
+    )
+
+
+def resolve_member(guild: discord.Guild, token: str) -> Optional[discord.Member]:
+    """Resolve a guild member from a mention, numeric ID, or username."""
+    match = re.match(r"^<@!?(\d+)>$", token) or re.match(r"^(\d+)$", token)
+    if match:
+        return guild.get_member(int(match.group(1)))
+    return guild.get_member_named(token)
+
+
+def get_minimal_permissions() -> discord.Permissions:
+    """Return the minimal Discord permissions required for basic bot operation."""
+    return discord.Permissions(
+        view_channel=True,
+        send_messages=True,
+        send_messages_in_threads=True,
+        embed_links=True,
+        read_message_history=True,
+    )
+
+
+def get_client_id(bot: commands.Bot) -> Optional[int]:
+    """Resolve the bot application/client ID from the running bot or token."""
+    if bot.application_id:
+        return bot.application_id
+    if bot.user:
+        return bot.user.id
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    if "." in token:
+        encoded_id = token.split(".", 1)[0]
+        padding = "=" * (-len(encoded_id) % 4)
+        try:
+            return int(base64.b64decode(encoded_id + padding).decode("utf-8"))
+        except Exception:
+            return None
+    return None
+
+
+def build_invite_url(bot: commands.Bot) -> Optional[str]:
+    """Build an OAuth2 invite URL with minimal required permissions."""
+    client_id = get_client_id(bot)
+    if client_id is None:
+        return None
+    return discord.utils.oauth_url(
+        client_id,
+        permissions=get_minimal_permissions(),
+        scopes=("bot", "applications.commands"),
+    )
+
+
+def build_invite_embed(bot: commands.Bot) -> discord.Embed:
+    """Build the embed for the invite command."""
+    url = build_invite_url(bot)
+    if not url:
+        return build_embed(
+            title="Invite Unavailable",
+            description="Could not resolve the bot client ID.",
+        )
+
+    bot_name = bot.user.name if bot.user else "Archy"
+    return build_embed(
+        title=f"Invite {bot_name}",
+        description=f"[Click here to invite {bot_name}]({url})",
+        fields=[
+            (
+                "Requested Permissions",
+                "View Channels, Send Messages, Send Messages in Threads, Embed Links, Read Message History",
+                False,
+            ),
+            ("Invite URL", url, False),
+        ],
+    )
+
+
+class PreferenceStore:
+    """SQLite store for per-command user mute and DM delivery preferences."""
+
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS command_preferences (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    command_name TEXT NOT NULL,
+                    muted INTEGER NOT NULL DEFAULT 0,
+                    dm_enabled INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, user_id, command_name)
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS guild_prefixes (
+                    guild_id INTEGER PRIMARY KEY,
+                    prefix TEXT NOT NULL
+                );
+                """
+            )
+
+    def get_guild_prefix(self, guild_id: Optional[int], default_prefix: str = "!") -> str:
+        if guild_id is None:
+            return default_prefix
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT prefix FROM guild_prefixes WHERE guild_id = ?",
+                (guild_id,),
+            ).fetchone()
+        return row["prefix"] if row else default_prefix
+
+    def set_guild_prefix(self, guild_id: int, prefix: str) -> str:
+        clean = prefix.strip()
+        if not clean or len(clean) > 5 or " " in clean:
+            raise ValueError("Prefix must be 1 to 5 characters with no spaces.")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO guild_prefixes (guild_id, prefix)
+                VALUES (?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET prefix = excluded.prefix
+                """,
+                (guild_id, clean),
+            )
+        return clean
+
+    def reset_guild_prefix(self, guild_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM guild_prefixes WHERE guild_id = ?", (guild_id,))
+
+    def get_prefs(self, guild_id: int, user_id: int, command_name: str) -> Dict[str, bool]:
+        key = command_name.strip().lower()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT muted, dm_enabled FROM command_preferences
+                WHERE guild_id = ? AND user_id = ? AND command_name = ?
+                """,
+                (guild_id, user_id, key),
+            ).fetchone()
+        if not row:
+            return {"muted": False, "dm_enabled": False}
+        return {"muted": bool(row["muted"]), "dm_enabled": bool(row["dm_enabled"])}
+
+    def set_muted(self, guild_id: int, user_id: int, command_name: str, muted: bool) -> bool:
+        key = command_name.strip().lower()
+        current = self.get_prefs(guild_id, user_id, key)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO command_preferences (guild_id, user_id, command_name, muted, dm_enabled)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id, command_name)
+                DO UPDATE SET muted = excluded.muted
+                """,
+                (guild_id, user_id, key, 1 if muted else 0, 1 if current["dm_enabled"] else 0),
+            )
+        return muted
+
+    def toggle_dm(self, guild_id: int, user_id: int, command_name: str) -> bool:
+        key = command_name.strip().lower()
+        current = self.get_prefs(guild_id, user_id, key)
+        new_dm = not current["dm_enabled"]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO command_preferences (guild_id, user_id, command_name, muted, dm_enabled)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id, command_name)
+                DO UPDATE SET dm_enabled = excluded.dm_enabled
+                """,
+                (guild_id, user_id, key, 1 if current["muted"] else 0, 1 if new_dm else 0),
+            )
+        return new_dm
+
+
+def get_preference_store(bot: commands.Bot) -> PreferenceStore:
+    """Return the shared PreferenceStore attached to the bot."""
+    store = getattr(bot, "preference_store", None)
+    if store is not None:
+        return store
+
+    engine = getattr(bot, "engine", None)
+    base_dir = getattr(engine, "base_dir", os.getcwd())
+    config = getattr(engine, "config", {})
+    rel_db = config.get("preferences_db_path", "data/preferences.db")
+    store = PreferenceStore(os.path.join(base_dir, rel_db))
+    bot.preference_store = store
+    return store
+
+
+async def deliver_embed(
+    bot: commands.Bot,
+    ctx: commands.Context,
+    command_name: str,
+    allow_dm: bool,
+    embed: discord.Embed,
+) -> None:
+    """Send a command embed to DM if enabled for allow_dm commands, else reply in channel."""
+    if allow_dm and ctx.guild is not None:
+        prefs = get_preference_store(bot).get_prefs(ctx.guild.id, ctx.author.id, command_name)
+        if prefs["dm_enabled"]:
+            try:
+                await ctx.author.send(embed=embed)
+                await ctx.reply("Sent to your DMs.", mention_author=False)
+                return
+            except discord.Forbidden:
+                await ctx.reply(
+                    "Could not send DM. Please enable DMs from server members. Showing here instead:",
+                    embed=embed,
+                    mention_author=False,
+                )
+                return
+    await ctx.reply(embed=embed, mention_author=False)
+
+
+def get_active_prefix(bot: commands.Bot, guild_id: Optional[int]) -> str:
+    """Return the configured custom prefix for a guild, or default from config."""
+    engine = getattr(bot, "engine", None)
+    config = getattr(engine, "config", {})
+    default_prefix = config.get("command_prefix", "!")
+    return get_preference_store(bot).get_guild_prefix(guild_id, default_prefix)
+
+
+def resolve_message_prefixes(bot: commands.Bot, message: discord.Message) -> List[str]:
+    """Return all valid prefixes for a message: @mention, 'archy ', and custom prefix."""
+    guild_id = message.guild.id if message.guild else None
+    custom = get_active_prefix(bot, guild_id)
+    prefixes = list(commands.when_mentioned(bot, message))
+    prefixes.append(custom)
+    if message.content.lower().startswith("archy "):
+        prefixes.append(message.content[:6])
+    return prefixes
+
+
+def is_command_message(bot: commands.Bot, message: discord.Message) -> bool:
+    """Return True if message begins with any active bot prefix."""
+    return any(message.content.startswith(p) for p in resolve_message_prefixes(bot, message))
+
+
+def is_guild_admin(member: discord.abc.User) -> bool:
+    """Return True if the user has Manage Server or Administrator permission."""
+    if not isinstance(member, discord.Member):
+        return False
+    perms = member.guild_permissions
+    return perms.administrator or perms.manage_guild
+
+
+def build_help_embed(
+    bot: commands.Bot,
+    prefix: str,
+    command_manager: Any,
+    slash_manager: Any,
+    query: Optional[str] = None,
+    is_admin: bool = False,
+) -> discord.Embed:
+    """Build the embed for normal commands (hiding hidden and admin-only entries)."""
+    prefix_cmds: Dict[str, Any] = getattr(command_manager, "commands", {})
+    slash_cmds: Dict[str, Any] = getattr(slash_manager, "commands", {})
+
+    if query:
+        key = query.lower().lstrip("/").lstrip(prefix)
+        p_cmd = prefix_cmds.get(key)
+        s_cmd = slash_cmds.get(key)
+        if p_cmd and (
+            getattr(p_cmd, "hidden", False)
+            or (getattr(p_cmd, "admin_only", False) and not is_admin)
+        ):
+            p_cmd = None
+        if s_cmd and (
+            getattr(s_cmd, "hidden", False)
+            or (getattr(s_cmd, "admin_only", False) and not is_admin)
+        ):
+            s_cmd = None
+        if not p_cmd and not s_cmd:
+            return build_embed(
+                title="Command Not Found",
+                description=f"No command named `{key}` was found.",
+            )
+
+        fields: List[Tuple[str, str, bool]] = []
+        if p_cmd:
+            aliases = ", ".join(f"`{prefix}{a}`" for a in p_cmd.aliases) or "None"
+            fields.append(("Prefix Usage", f"`{prefix}{p_cmd.usage}`", False))
+            fields.append(("Aliases", aliases, True))
+        if s_cmd:
+            fields.append(("Slash Usage", f"`/{s_cmd.name}`", False))
+
+        description = (p_cmd.description if p_cmd else s_cmd.description) or "No description."
+        category = (p_cmd.category if p_cmd else s_cmd.category) or "General"
+        fields.append(("Category", category, True))
+
+        return build_embed(
+            title=f"Command: {key}",
+            description=description,
+            fields=fields,
+        )
+
+    prefix_lines = [
+        f"`{prefix}{cmd.name}` - {cmd.description}"
+        for cmd in sorted(prefix_cmds.values(), key=lambda c: c.name)
+        if not getattr(cmd, "hidden", False) and not getattr(cmd, "admin_only", False)
+    ]
+    slash_lines = [
+        f"`/{cmd.name}` - {cmd.description}"
+        for cmd in sorted(slash_cmds.values(), key=lambda c: c.name)
+        if not getattr(cmd, "hidden", False) and not getattr(cmd, "admin_only", False)
+    ]
+
+    bot_name = bot.user.name if bot.user else "Archy"
+    return build_embed(
+        title=f"{bot_name} Help",
+        description=(
+            f"Use `{prefix}<command>`, `archy <command>`, or mention `{bot_name}`.\n"
+            f"Use `{prefix}help <command>` or `/help <command>` for details."
+        ),
+        fields=[
+            (
+                "Prefix Commands",
+                "\n".join(prefix_lines) if prefix_lines else "None loaded",
+                False,
+            ),
+            (
+                "Slash Commands",
+                "\n".join(slash_lines) if slash_lines else "None loaded",
+                False,
+            ),
+        ],
+    )
+
+
+def build_admin_help_embed(
+    bot: commands.Bot,
+    prefix: str,
+    command_manager: Any,
+    slash_manager: Any,
+) -> discord.Embed:
+    """Build the admin-only commands embed delivered to admins via DM."""
+    prefix_cmds: Dict[str, Any] = getattr(command_manager, "commands", {})
+    slash_cmds: Dict[str, Any] = getattr(slash_manager, "commands", {})
+
+    admin_prefix = [
+        f"`{prefix}{cmd.name}` - {cmd.description}"
+        for cmd in sorted(prefix_cmds.values(), key=lambda c: c.name)
+        if getattr(cmd, "admin_only", False) and not getattr(cmd, "hidden", False)
+    ]
+    admin_slash = [
+        f"`/{cmd.name}` - {cmd.description}"
+        for cmd in sorted(slash_cmds.values(), key=lambda c: c.name)
+        if getattr(cmd, "admin_only", False) and not getattr(cmd, "hidden", False)
+    ]
+    admin_subcommands = [
+        f"`{prefix}rank start | stop | channel #ch1 #ch2 | channel off`",
+        f"`{prefix}grab start | stop | toggle`",
+        f"`{prefix}quiz create <question> | [options] | <answer>` / `/quiz create`",
+        f"`{prefix}quiz close` / `/quiz close`",
+        f"`{prefix}prefix <new_prefix | reset>` / `/prefix`",
+    ]
+
+    bot_name = bot.user.name if bot.user else "Archy"
+    return build_embed(
+        title=f"{bot_name} Admin Commands",
+        description="Server administration commands (Manage Server / Administrator).",
+        fields=[
+            (
+                "Admin Prefix Commands",
+                "\n".join(admin_prefix) if admin_prefix else "None",
+                False,
+            ),
+            (
+                "Admin Slash Commands",
+                "\n".join(admin_slash) if admin_slash else "None",
+                False,
+            ),
+            (
+                "Admin Subcommands",
+                "\n".join(admin_subcommands),
+                False,
+            ),
+        ],
+    )

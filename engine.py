@@ -1,0 +1,143 @@
+import json
+import os
+import time
+from typing import Any, Dict
+
+import discord
+from discord.ext import commands
+
+from command import CommandManager
+from helper import resolve_message_prefixes
+from logger import setup_logger
+from plugin import PluginManager
+from slash import SlashManager
+
+
+class Engine:
+    """Core runtime engine that wires config, logging, plugins, commands, and bot."""
+
+    def __init__(self, config_path: str = "config/settings.json"):
+        self.base_dir = os.path.dirname(os.path.abspath(__file__))
+        self._load_env()
+        self.config_path = os.path.join(self.base_dir, config_path)
+        self.config = self._load_config()
+
+        log_dir = os.path.join(self.base_dir, self.config.get("log_dir", "logs"))
+        self.logger = setup_logger(
+            name=self.config.get("app_name", "archy"),
+            log_dir=log_dir,
+            log_file=self.config.get("log_file", "archy.log"),
+            level=self.config.get("log_level", "INFO"),
+        )
+
+        intents = discord.Intents.default()
+        intents.message_content = True
+
+        self.bot = commands.Bot(
+            command_prefix=resolve_message_prefixes,
+            intents=intents,
+            help_command=None,
+        )
+        self.bot.start_time = time.time()
+
+        plugin_dir = os.path.join(self.base_dir, self.config.get("plugin_dir", "plugins"))
+        command_dir = os.path.join(self.base_dir, self.config.get("command_dir", "commands"))
+        slash_dir = os.path.join(self.base_dir, self.config.get("slash_dir", "slash_commands"))
+
+        self.plugin_manager = PluginManager(
+            plugin_dir=plugin_dir,
+            logger=self.logger,
+            config=self.config,
+        )
+        self.command_manager = CommandManager(
+            command_dir=command_dir,
+            bot=self.bot,
+            logger=self.logger,
+            config=self.config,
+        )
+        self.slash_manager = SlashManager(
+            slash_dir=slash_dir,
+            bot=self.bot,
+            logger=self.logger,
+            config=self.config,
+        )
+
+        self.bot.engine = self
+        self.bot.plugin_manager = self.plugin_manager
+        self.bot.command_manager = self.command_manager
+        self.bot.slash_manager = self.slash_manager
+
+        self._synced = False
+        self._register_events()
+
+    def _load_env(self) -> None:
+        env_path = os.path.join(self.base_dir, ".env")
+        if not os.path.exists(env_path):
+            return
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip())
+
+    def _load_config(self) -> Dict[str, Any]:
+        if not os.path.exists(self.config_path):
+            return {}
+        with open(self.config_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def _register_events(self) -> None:
+        @self.bot.event
+        async def on_ready() -> None:
+            if not self._synced:
+                await self.slash_manager.sync()
+                self._synced = True
+
+            user_label = str(self.bot.user) if self.bot.user else "Unknown"
+            self.logger.info("Connected to Discord as %s", user_label)
+            self.plugin_manager.run_all(
+                {
+                    "bot": self.bot,
+                    "config": self.config,
+                    "base_dir": self.base_dir,
+                }
+            )
+
+        @self.bot.event
+        async def on_command_error(ctx: commands.Context, error: commands.CommandError) -> None:
+            if isinstance(error, commands.CommandNotFound):
+                return
+            self.logger.error(
+                "Command error in '%s': %s",
+                ctx.command.name if ctx.command else "unknown",
+                error,
+            )
+
+    def load_all(self) -> None:
+        """Discover and load plugins, prefix commands, and slash commands."""
+        self.plugin_manager.discover_and_load()
+        self.command_manager.discover_and_load()
+        self.slash_manager.discover_and_load()
+
+    def start(self) -> None:
+        """Load modules and start the Discord bot."""
+        token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+        if not token:
+            self.logger.error("DISCORD_BOT_TOKEN is missing. Set it in .env or environment.")
+            raise SystemExit(1)
+
+        self.logger.info("Starting engine...")
+        self.load_all()
+        try:
+            self.bot.run(token, log_handler=None)
+        finally:
+            self.stop()
+
+    def stop(self) -> None:
+        """Cleanly unload all modules."""
+        self.slash_manager.unload_all()
+        self.command_manager.unload_all()
+        self.plugin_manager.unload_all()
+        self.logger.info("Engine stopped.")
