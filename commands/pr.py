@@ -7,9 +7,9 @@ from pagination import get_paginator
 
 
 class PrevPageCommand(BasePrefixCommand):
-    name = "p"
+    name = "pr"
     description = "Go to the previous page/item in your active menu."
-    usage = "p"
+    usage = "pr"
     category = "General"
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:

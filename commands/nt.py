@@ -7,9 +7,9 @@ from pagination import get_paginator
 
 
 class NextPageCommand(BasePrefixCommand):
-    name = "n"
+    name = "nt"
     description = "Go to the next page/item in your active menu."
-    usage = "n"
+    usage = "nt"
     category = "General"
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:
