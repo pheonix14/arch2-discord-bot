@@ -412,6 +412,9 @@ def suggest_command(
     return alias_to_name[matches[0]]
 
 
+HELP_RED = 0xED4245
+
+
 def is_guild_admin(member: discord.abc.User) -> bool:
     """Return True if the user has Manage Server or Administrator permission."""
     if not isinstance(member, discord.Member):
@@ -483,6 +486,7 @@ def build_help_embed(
             return build_embed(
                 title="Command Not Found",
                 description=f"No command named `{key}` was found.",
+                color=HELP_RED,
             )
 
         fields: List[Tuple[str, str, bool]] = []
@@ -500,33 +504,123 @@ def build_help_embed(
         return build_embed(
             title=f"Command: {key}",
             description=description,
+            color=HELP_RED,
             fields=fields,
         )
 
-    prefix_lines = [
-        f"`{prefix}{cmd.name}` - {cmd.description}"
-        for cmd in sorted(prefix_cmds.values(), key=lambda c: c.name)
-        if not getattr(cmd, "hidden", False) and not getattr(cmd, "admin_only", False)
-    ]
-    slash_lines = [
-        f"`/{cmd.name}` - {cmd.description}"
-        for cmd in sorted(slash_cmds.values(), key=lambda c: c.name)
-        if not getattr(cmd, "hidden", False) and not getattr(cmd, "admin_only", False)
-    ]
+    pages = build_help_pages(bot, prefix, command_manager, slash_manager)
+    return pages[0]
 
-    help_fields: List[Tuple[str, str, bool]] = []
-    _append_chunked_fields(help_fields, "Prefix Commands", prefix_lines)
-    _append_chunked_fields(help_fields, "Slash Commands", slash_lines)
+
+def build_help_pages(
+    bot: commands.Bot,
+    prefix: str,
+    command_manager: Any,
+    slash_manager: Any,
+) -> List[discord.Embed]:
+    """Build red paginated help embeds grouped by category."""
+    prefix_cmds: Dict[str, Any] = getattr(command_manager, "commands", {})
+    slash_cmds: Dict[str, Any] = getattr(slash_manager, "commands", {})
+
+    def _norm_category(raw: str) -> str:
+        cat = (raw or "Core").strip()
+        if cat in ("Utility", "General"):
+            return "Core"
+        return cat
+
+    buckets: Dict[str, Dict[str, List[str]]] = {}
+    for cmd in sorted(prefix_cmds.values(), key=lambda c: c.name):
+        if getattr(cmd, "hidden", False) or getattr(cmd, "admin_only", False):
+            continue
+        cat = _norm_category(getattr(cmd, "category", "Core"))
+        buckets.setdefault(cat, {"prefix": [], "slash": []})
+        buckets[cat]["prefix"].append(f"`{prefix}{cmd.name}` - {cmd.description}")
+
+    for cmd in sorted(slash_cmds.values(), key=lambda c: c.name):
+        if getattr(cmd, "hidden", False) or getattr(cmd, "admin_only", False):
+            continue
+        cat = _norm_category(getattr(cmd, "category", "Core"))
+        buckets.setdefault(cat, {"prefix": [], "slash": []})
+        buckets[cat]["slash"].append(f"`/{cmd.name}` - {cmd.description}")
+
+    order = ["Core", "Economy", "Shop", "Profile", "Rank", "Grabber", "Quiz"]
+    ordered_cats = [c for c in order if c in buckets] + [
+        c for c in sorted(buckets.keys()) if c not in order
+    ]
 
     bot_name = bot.user.name if bot.user else "Archy"
-    return build_embed(
-        title=f"{bot_name} Help",
-        description=(
-            f"Use `{prefix}<command>`, `archy <command>`, or mention `{bot_name}`.\n"
-            f"Use `{prefix}help <command>` or `/help <command>` for details."
-        ),
-        fields=help_fields,
-    )
+    if not ordered_cats:
+        return [
+            build_embed(
+                title=f"{bot_name} Help",
+                description="No commands loaded.",
+                color=HELP_RED,
+                footer="Page 1 of 1",
+            )
+        ]
+
+    total = len(ordered_cats)
+    pages: List[discord.Embed] = []
+    for idx, cat in enumerate(ordered_cats, start=1):
+        fields: List[Tuple[str, str, bool]] = []
+        if buckets[cat]["prefix"]:
+            _append_chunked_fields(fields, "Prefix Commands", buckets[cat]["prefix"])
+        if buckets[cat]["slash"]:
+            _append_chunked_fields(fields, "Slash Commands", buckets[cat]["slash"])
+
+        pages.append(
+            build_embed(
+                title=f"{bot_name} Help - {cat}",
+                description=(
+                    f"Use `{prefix}<command>`, `archy <command>`, or mention `{bot_name}`.\n"
+                    f"Use `{prefix}help <command>` or `/help <command>` for details."
+                ),
+                color=HELP_RED,
+                fields=fields,
+                footer=f"Page {idx} of {total} | Use < and > to change pages",
+            )
+        )
+    return pages
+
+
+class HelpView(discord.ui.View):
+    """Interactive red paginated help view with left (<) and right (>) arrow buttons."""
+
+    def __init__(self, pages: List[discord.Embed], user_id: int):
+        super().__init__(timeout=120.0)
+        self.pages = pages
+        self.user_id = user_id
+        self.index = 0
+        many = len(pages) > 1
+        self.prev_btn.disabled = not many
+        self.next_btn.disabled = not many
+
+    def current_embed(self) -> discord.Embed:
+        return self.pages[self.index]
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                "Run `help` yourself to browse pages.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    @discord.ui.button(label="<", style=discord.ButtonStyle.secondary)
+    async def prev_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.index = (self.index - 1) % len(self.pages)
+        await interaction.response.edit_message(embed=self.current_embed(), view=self)
+
+    @discord.ui.button(label=">", style=discord.ButtonStyle.secondary)
+    async def next_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.index = (self.index + 1) % len(self.pages)
+        await interaction.response.edit_message(embed=self.current_embed(), view=self)
 
 
 def build_admin_help_embed(
@@ -566,5 +660,6 @@ def build_admin_help_embed(
     return build_embed(
         title=f"{bot_name} Admin Commands",
         description="Server administration commands (Manage Server / Administrator).",
+        color=HELP_RED,
         fields=admin_fields,
     )

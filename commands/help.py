@@ -5,8 +5,10 @@ from discord.ext import commands
 
 from command import BasePrefixCommand
 from helper import (
+    HelpView,
     build_admin_help_embed,
     build_help_embed,
+    build_help_pages,
     get_active_prefix,
     is_guild_admin,
 )
@@ -27,17 +29,28 @@ class HelpCommand(BasePrefixCommand):
         slash_manager = getattr(self.bot, "slash_manager", None)
         admin = is_guild_admin(ctx.author)
 
-        embed = build_help_embed(
+        if query:
+            embed = build_help_embed(
+                bot=self.bot,
+                prefix=prefix,
+                command_manager=command_manager,
+                slash_manager=slash_manager,
+                query=query,
+                is_admin=admin,
+            )
+            await ctx.reply(embed=embed, mention_author=False)
+            return
+
+        pages = build_help_pages(
             bot=self.bot,
             prefix=prefix,
             command_manager=command_manager,
             slash_manager=slash_manager,
-            query=query,
-            is_admin=admin,
         )
-        await ctx.reply(embed=embed, mention_author=False)
+        view = HelpView(pages, user_id=ctx.author.id)
+        await ctx.reply(embed=view.current_embed(), view=view, mention_author=False)
 
-        if admin and query is None:
+        if admin:
             admin_embed = build_admin_help_embed(
                 bot=self.bot,
                 prefix=prefix,
