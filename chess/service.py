@@ -417,12 +417,12 @@ class DMGameView(discord.ui.View):
             )
             self.add_item(placeholder_select)
 
-    @discord.ui.button(label="Show Board", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Show Board", style=discord.ButtonStyle.secondary, row=2)
     async def show_board(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
         await send_board_to_player(self.bot, self.game, interaction.user.id)
 
-    @discord.ui.button(label="Offer Draw", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Offer Draw", style=discord.ButtonStyle.primary, row=2)
     async def offer_draw(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.game.finished:
             await interaction.response.send_message("Game is already over.", ephemeral=True)
@@ -439,7 +439,7 @@ class DMGameView(discord.ui.View):
         )
         await interaction.response.send_message("Draw offer sent to your opponent's DM.", ephemeral=True)
 
-    @discord.ui.button(label="Resign", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Resign", style=discord.ButtonStyle.danger, row=2)
     async def resign(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.game.finished:
             await interaction.response.send_message("Game is already over.", ephemeral=True)
