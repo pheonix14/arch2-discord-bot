@@ -250,12 +250,14 @@ def handle_flip(
             description="Choose `heads` or `tails`.",
         )
 
-    cooldown = int(config.get("eco_flip_cooldown_seconds", 60))
-    ok, retry_after = ledger.check_and_set_cooldown(guild_id, user.id, "flip", cooldown)
+    cooldown = int(
+        config.get("minigame_cooldown_seconds", config.get("eco_flip_cooldown_seconds", 30))
+    )
+    ok, retry_after = ledger.check_and_set_cooldown(guild_id, user.id, "minigame", cooldown)
     if not ok:
         return build_embed(
-            title="Flip Cooldown",
-            description=f"Wait {format_duration(retry_after)} before flipping again.",
+            title="Minigame Cooldown",
+            description=f"Wait {format_duration(retry_after)} before playing another minigame.",
         )
 
     outcome = random.choice(["heads", "tails"])
