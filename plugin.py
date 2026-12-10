@@ -62,13 +62,14 @@ class PluginManager:
                         continue
                     instance.on_load()
                     self.plugins[instance.name] = instance
-                    self.logger.info(
+                    self.logger.debug(
                         "Loaded plugin: %s (v%s)", instance.name, instance.version
                     )
                 except Exception as exc:
                     self.logger.error(
                         "Failed to initialize plugin class %s: %s", cls.__name__, exc
                     )
+        self.logger.info("Loaded %d plugin(s).", len(self.plugins))
 
     def run_all(self, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Execute all loaded plugins and return their results keyed by plugin name."""
@@ -86,7 +87,7 @@ class PluginManager:
         for name, plugin in list(self.plugins.items()):
             try:
                 plugin.on_unload()
-                self.logger.info("Unloaded plugin: %s", name)
+                self.logger.debug("Unloaded plugin: %s", name)
             except Exception as exc:
                 self.logger.error("Error unloading plugin %s: %s", name, exc)
         self.plugins.clear()

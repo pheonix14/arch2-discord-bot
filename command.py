@@ -151,15 +151,16 @@ class CommandManager:
                         self.bot.remove_command(instance.name)
                     self.bot.add_command(discord_cmd)
                     self.commands[instance.name] = instance
-                    self.logger.info("Loaded prefix command: %s", instance.name)
+                    self.logger.debug("Loaded prefix command: %s", instance.name)
                 except Exception as exc:
                     self.logger.error(
                         "Failed to load prefix command %s: %s", cls.__name__, exc
                     )
+        self.logger.info("Loaded %d prefix command(s).", len(self.commands))
 
     def unload_all(self) -> None:
         """Unregister all loaded prefix commands from the bot."""
         for name in list(self.commands.keys()):
             self.bot.remove_command(name)
-            self.logger.info("Unloaded prefix command: %s", name)
+            self.logger.debug("Unloaded prefix command: %s", name)
         self.commands.clear()

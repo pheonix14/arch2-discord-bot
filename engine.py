@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import time
 from typing import Any, Dict, Set
 
@@ -153,9 +154,17 @@ class Engine:
         self.logger.info("Module loading completed.")
 
     async def apply_hot_reload(self, areas: Set[str]) -> None:
-        """Hot-reload changed plugins, commands, slash commands, or config in place."""
-        self.logger.info("Processing hot-reload for: %s", ", ".join(sorted(areas)))
+        """Hot-reload changed plugins, commands, slash commands, or restart on core edits."""
+        self.logger.info("Processing update for: %s", ", ".join(sorted(areas)))
         try:
+            if "core" in areas:
+                self.logger.info("Core module updated; restarting process cleanly...")
+                self.reloader.stop()
+                self.plugin_manager.unload_all()
+                await self.bot.close()
+                os.execv(sys.executable, [sys.executable, *sys.argv])
+                return
+
             if "config" in areas:
                 self.config = self._load_config()
                 self.plugin_manager.config = self.config

@@ -64,11 +64,12 @@ class SlashManager:
                     self.bot.tree.remove_command(app_cmd.name)
                     self.bot.tree.add_command(app_cmd)
                     self.commands[instance.name] = instance
-                    self.logger.info("Loaded slash command: /%s", instance.name)
+                    self.logger.debug("Loaded slash command: /%s", instance.name)
                 except Exception as exc:
                     self.logger.error(
                         "Failed to load slash command %s: %s", cls.__name__, exc
                     )
+        self.logger.info("Loaded %d slash command(s).", len(self.commands))
 
     async def sync(self) -> int:
         """Sync loaded application commands with Discord."""
@@ -80,5 +81,5 @@ class SlashManager:
         """Remove all loaded slash commands from bot.tree."""
         for name in list(self.commands.keys()):
             self.bot.tree.remove_command(name)
-            self.logger.info("Unloaded slash command: /%s", name)
+            self.logger.debug("Unloaded slash command: /%s", name)
         self.commands.clear()

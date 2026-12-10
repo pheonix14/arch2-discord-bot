@@ -46,6 +46,17 @@ class _HotReloadHandler(FileSystemEventHandler):
             return ""
         if "__pycache__" in parts or os.path.basename(src_path).startswith("."):
             return ""
+        if len(parts) == 1 and parts[0] in (
+            "engine.py",
+            "helper.py",
+            "command.py",
+            "slash.py",
+            "plugin.py",
+            "logger.py",
+            "reloader.py",
+            "main.py",
+        ):
+            return "core"
         if top in ("commands", "plugins", "slash_commands"):
             return top
         if top in (
@@ -123,6 +134,15 @@ class WatchdogReloader:
             root_path = os.path.join(self.engine.base_dir, folder)
             if not os.path.isdir(root_path):
                 continue
+            if folder == ".":
+                for fname in os.listdir(root_path):
+                    fpath = os.path.join(root_path, fname)
+                    if os.path.isfile(fpath) and self.handler._classify_path(fpath):
+                        try:
+                            self.handler._mtimes[os.path.abspath(fpath)] = os.stat(fpath).st_mtime_ns
+                        except OSError:
+                            pass
+                continue
             for dirpath, dirs, files in os.walk(root_path):
                 dirs[:] = [d for d in dirs if d != "__pycache__"]
                 for fname in files:
@@ -137,6 +157,7 @@ class WatchdogReloader:
         if self.observer is not None:
             return
         watch_dirs = [
+            ".",
             "commands",
             "plugins",
             "slash_commands",
@@ -155,7 +176,8 @@ class WatchdogReloader:
         for folder in watch_dirs:
             path = os.path.join(self.engine.base_dir, folder)
             if os.path.isdir(path):
-                self.observer.schedule(self.handler, path, recursive=True)
+                recursive = folder != "."
+                self.observer.schedule(self.handler, path, recursive=recursive)
 
         self.observer.daemon = True
         self.observer.start()
