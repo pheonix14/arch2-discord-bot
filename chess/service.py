@@ -166,6 +166,42 @@ def _build_game_embed(
     return embed
 
 
+def _build_dm_payload(
+    bot: discord.Client,
+    game: ChessGame,
+    player_id: int,
+    status_note: Optional[str] = None,
+    selected_from: Optional[int] = None,
+    dest_page: int = 0,
+) -> tuple[discord.Embed, discord.File, Optional["DMGameView"]]:
+    target_squares = None
+    if selected_from is not None and not game.finished and game.current_turn_id() == player_id:
+        target_squares = {m.to_square for m in game.board.legal_moves if m.from_square == selected_from}
+
+    buf = render_board_png(
+        game.board,
+        perspective_black=(player_id == game.black_id),
+        last_move_squares=game.last_move_squares(),
+        check_square=game.check_square(),
+        selected_square=selected_from,
+        target_squares=target_squares,
+    )
+    file = discord.File(buf, filename="board.png")
+    embed = _build_game_embed(bot, game, player_id, status_note=status_note)
+    view = (
+        None
+        if game.finished
+        else DMGameView(
+            bot,
+            game,
+            viewer_id=player_id,
+            selected_from=selected_from,
+            dest_page=dest_page,
+        )
+    )
+    return embed, file, view
+
+
 async def send_board_to_player(
     bot: discord.Client,
     game: ChessGame,
@@ -181,15 +217,7 @@ async def send_board_to_player(
         except Exception:
             return False
 
-    buf = render_board_png(
-        game.board,
-        perspective_black=(player_id == game.black_id),
-        last_move_squares=game.last_move_squares(),
-        check_square=game.check_square(),
-    )
-    file = discord.File(buf, filename="board.png")
-    embed = _build_game_embed(bot, game, player_id, status_note=status_note)
-    view = None if game.finished else DMGameView(bot, game, viewer_id=player_id)
+    embed, file, view = _build_dm_payload(bot, game, player_id, status_note=status_note)
 
     try:
         await user.send(embed=embed, file=file, view=view)
@@ -320,19 +348,32 @@ class DMGameView(discord.ui.View):
         game: ChessGame,
         viewer_id: Optional[int] = None,
         selected_from: Optional[int] = None,
+        dest_page: int = 0,
     ) -> None:
         super().__init__(timeout=None)
         self.bot = bot
         self.game = game
         self.viewer_id = viewer_id
         self.selected_from = selected_from
+        self.dest_page = dest_page
 
         if not game.finished and viewer_id is not None and game.current_turn_id() == viewer_id:
-            self._add_piece_and_square_selects()
+            if self.selected_from is None:
+                self._add_piece_buttons()
+            else:
+                self._add_destination_buttons()
 
-    def _add_piece_and_square_selects(self) -> None:
+    def _add_piece_buttons(self) -> None:
         legal_moves = list(self.game.board.legal_moves)
         from_squares = sorted({m.from_square for m in legal_moves})
+        piece_symbols = {
+            pychess.PAWN: "♙",
+            pychess.KNIGHT: "♘",
+            pychess.BISHOP: "♗",
+            pychess.ROOK: "♖",
+            pychess.QUEEN: "♕",
+            pychess.KING: "♔",
+        }
         piece_names = {
             pychess.PAWN: "Pawn",
             pychess.KNIGHT: "Knight",
@@ -342,87 +383,135 @@ class DMGameView(discord.ui.View):
             pychess.KING: "King",
         }
 
-        piece_options = []
-        for sq in from_squares[:25]:
+        for idx, sq in enumerate(from_squares[:20]):
             piece = self.game.board.piece_at(sq)
             sq_name = pychess.square_name(sq)
-            p_label = piece_names.get(piece.piece_type, "Piece") if piece else "Piece"
-            piece_options.append(
-                discord.SelectOption(
-                    label=f"{p_label} on {sq_name}",
-                    value=str(sq),
-                    default=(self.selected_from == sq),
-                )
+            emoji = piece_symbols.get(piece.piece_type, "♟") if piece else "♟"
+            p_name = piece_names.get(piece.piece_type, "Piece") if piece else "Piece"
+            btn = discord.ui.Button(
+                label=f"{emoji} {sq_name}",
+                style=discord.ButtonStyle.secondary,
+                row=idx // 5,
             )
 
-        if piece_options:
-            piece_select = discord.ui.Select(
-                placeholder="1. Select a piece to move...",
-                options=piece_options,
-                row=0,
-            )
-
-            async def on_piece_select(interaction: discord.Interaction) -> None:
-                self.selected_from = int(piece_select.values[0])
-                new_view = DMGameView(
+            async def on_piece_click(
+                interaction: discord.Interaction,
+                square: int = sq,
+                piece_label: str = f"{p_name} on {sq_name}",
+            ) -> None:
+                if self.game.finished or self.game.current_turn_id() != interaction.user.id:
+                    await interaction.response.send_message("It is not your turn.", ephemeral=True)
+                    return
+                await interaction.response.defer()
+                embed, file, new_view = _build_dm_payload(
                     self.bot,
                     self.game,
-                    viewer_id=interaction.user.id,
-                    selected_from=self.selected_from,
+                    interaction.user.id,
+                    status_note=f"Selected **{piece_label}** — choose a destination square:",
+                    selected_from=square,
+                    dest_page=0,
                 )
-                await interaction.response.edit_message(view=new_view)
+                await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
 
-            piece_select.callback = on_piece_select
-            self.add_item(piece_select)
+            btn.callback = on_piece_click
+            self.add_item(btn)
 
-        if self.selected_from is not None:
-            dest_moves = [m for m in legal_moves if m.from_square == self.selected_from]
-            dest_options = []
-            seen_uci = set()
-            for m in dest_moves:
-                if m.promotion and m.promotion != pychess.QUEEN:
-                    continue
-                uci = m.uci()
-                if uci in seen_uci:
-                    continue
-                seen_uci.add(uci)
-                to_name = pychess.square_name(m.to_square)
-                san = self.game.board.san(m)
-                dest_options.append(discord.SelectOption(label=f"Move to {to_name} ({san})", value=uci))
-                if len(dest_options) >= 25:
-                    break
+    def _add_destination_buttons(self) -> None:
+        legal_moves = [m for m in self.game.board.legal_moves if m.from_square == self.selected_from]
+        unique_moves = []
+        seen_uci = set()
+        for m in legal_moves:
+            if m.promotion and m.promotion != pychess.QUEEN:
+                continue
+            uci = m.uci()
+            if uci in seen_uci:
+                continue
+            seen_uci.add(uci)
+            unique_moves.append(m)
 
-            if dest_options:
-                dest_select = discord.ui.Select(
-                    placeholder="2. Select destination block...",
-                    options=dest_options,
-                    row=1,
-                )
+        per_page = 19 if len(unique_moves) > 20 else 20
+        start = self.dest_page * per_page
+        page_moves = unique_moves[start : start + per_page]
 
-                async def on_dest_select(interaction: discord.Interaction) -> None:
-                    await interaction.response.defer()
-                    uci = dest_select.values[0]
-                    ok, err = await process_dm_move(self.bot, self.game, interaction.user.id, uci)
-                    if not ok and err:
-                        await interaction.followup.send(err, ephemeral=True)
-
-                dest_select.callback = on_dest_select
-                self.add_item(dest_select)
-        else:
-            placeholder_select = discord.ui.Select(
-                placeholder="2. Select destination block (pick a piece first)...",
-                options=[discord.SelectOption(label="Select a piece above first", value="none")],
-                disabled=True,
-                row=1,
+        for idx, m in enumerate(page_moves):
+            to_name = pychess.square_name(m.to_square)
+            san = self.game.board.san(m)
+            is_capture = self.game.board.is_capture(m)
+            label = f"⚔ {to_name} ({san})" if is_capture else f"{to_name} ({san})"
+            btn = discord.ui.Button(
+                label=label[:80],
+                style=discord.ButtonStyle.success if is_capture else discord.ButtonStyle.primary,
+                row=idx // 5,
             )
-            self.add_item(placeholder_select)
 
-    @discord.ui.button(label="Show Board", style=discord.ButtonStyle.secondary, row=2)
+            async def on_dest_click(interaction: discord.Interaction, uci_move: str = m.uci()) -> None:
+                if self.game.finished or self.game.current_turn_id() != interaction.user.id:
+                    await interaction.response.send_message("It is not your turn.", ephemeral=True)
+                    return
+                await interaction.response.defer()
+                ok, err = await process_dm_move(self.bot, self.game, interaction.user.id, uci_move)
+                if not ok and err:
+                    await interaction.followup.send(err, ephemeral=True)
+
+            btn.callback = on_dest_click
+            self.add_item(btn)
+
+        if len(unique_moves) > 20:
+            next_page = 0 if start + per_page >= len(unique_moves) else self.dest_page + 1
+            more_btn = discord.ui.Button(
+                label="More Moves ▶",
+                style=discord.ButtonStyle.secondary,
+                row=3,
+            )
+
+            async def on_more_click(interaction: discord.Interaction, np: int = next_page) -> None:
+                if self.game.finished or self.game.current_turn_id() != interaction.user.id:
+                    await interaction.response.send_message("It is not your turn.", ephemeral=True)
+                    return
+                await interaction.response.defer()
+                sq_name = pychess.square_name(self.selected_from)
+                embed, file, new_view = _build_dm_payload(
+                    self.bot,
+                    self.game,
+                    interaction.user.id,
+                    status_note=f"Selected piece on **{sq_name}** (page {np + 1}) — choose destination:",
+                    selected_from=self.selected_from,
+                    dest_page=np,
+                )
+                await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
+
+            more_btn.callback = on_more_click
+            self.add_item(more_btn)
+
+        back_btn = discord.ui.Button(
+            label="⬅ Back",
+            style=discord.ButtonStyle.secondary,
+            row=4,
+        )
+
+        async def on_back_click(interaction: discord.Interaction) -> None:
+            if self.game.finished or self.game.current_turn_id() != interaction.user.id:
+                await interaction.response.send_message("It is not your turn.", ephemeral=True)
+                return
+            await interaction.response.defer()
+            embed, file, new_view = _build_dm_payload(
+                self.bot,
+                self.game,
+                interaction.user.id,
+                status_note="Choose a piece below to move:",
+                selected_from=None,
+            )
+            await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
+
+        back_btn.callback = on_back_click
+        self.add_item(back_btn)
+
+    @discord.ui.button(label="Show Board", style=discord.ButtonStyle.secondary, row=4)
     async def show_board(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
         await send_board_to_player(self.bot, self.game, interaction.user.id)
 
-    @discord.ui.button(label="Offer Draw", style=discord.ButtonStyle.primary, row=2)
+    @discord.ui.button(label="Offer Draw", style=discord.ButtonStyle.primary, row=4)
     async def offer_draw(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.game.finished:
             await interaction.response.send_message("Game is already over.", ephemeral=True)
@@ -439,7 +528,7 @@ class DMGameView(discord.ui.View):
         )
         await interaction.response.send_message("Draw offer sent to your opponent's DM.", ephemeral=True)
 
-    @discord.ui.button(label="Resign", style=discord.ButtonStyle.danger, row=2)
+    @discord.ui.button(label="Resign", style=discord.ButtonStyle.danger, row=4)
     async def resign(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.game.finished:
             await interaction.response.send_message("Game is already over.", ephemeral=True)

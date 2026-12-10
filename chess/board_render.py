@@ -8,6 +8,9 @@ DARK_SQUARE = (118, 150, 86)
 HIGHLIGHT_LIGHT = (246, 246, 105)
 HIGHLIGHT_DARK = (186, 202, 43)
 CHECK_COLOR = (235, 97, 80)
+SELECTED_LIGHT = (130, 195, 235)
+SELECTED_DARK = (90, 155, 200)
+TARGET_DOT_COLOR = (40, 90, 130)
 BORDER_COLOR = (49, 46, 43)
 COORD_COLOR = (220, 220, 220)
 
@@ -41,6 +44,8 @@ def render_board_png(
     perspective_black: bool = False,
     last_move_squares: Optional[tuple[int, int]] = None,
     check_square: Optional[int] = None,
+    selected_square: Optional[int] = None,
+    target_squares: Optional[set[int]] = None,
 ) -> io.BytesIO:
     """Render a python-chess Board to a PNG BytesIO buffer."""
     sq_size = 64
@@ -68,6 +73,8 @@ def render_board_png(
 
             if last_move_squares and sq_idx in last_move_squares:
                 color = HIGHLIGHT_LIGHT if is_light else HIGHLIGHT_DARK
+            if selected_square is not None and sq_idx == selected_square:
+                color = SELECTED_LIGHT if is_light else SELECTED_DARK
             if check_square is not None and sq_idx == check_square:
                 color = CHECK_COLOR
 
@@ -76,6 +83,15 @@ def render_board_png(
             draw.rectangle([x0, y0, x0 + sq_size, y0 + sq_size], fill=color)
 
             piece = board.piece_at(sq_idx)
+            if target_squares and sq_idx in target_squares:
+                cx = x0 + sq_size / 2
+                cy = y0 + sq_size / 2
+                if piece is None:
+                    r = 10
+                    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=TARGET_DOT_COLOR)
+                else:
+                    r = sq_size / 2 - 4
+                    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=TARGET_DOT_COLOR, width=4)
             if piece is not None:
                 symbol = UNICODE_PIECES.get(piece.symbol(), piece.symbol())
                 fill = (255, 255, 255) if piece.color else (20, 20, 20)
