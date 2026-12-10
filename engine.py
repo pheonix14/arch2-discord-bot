@@ -107,6 +107,26 @@ class Engine:
 
             user_label = str(self.bot.user) if self.bot.user else "Unknown"
             self.logger.info("Connected to Discord as %s", user_label)
+            if not getattr(self, "_presence_task_started", False):
+                self._presence_task_started = True
+                import asyncio
+                import time
+
+                start_ts = time.time()
+
+                async def _presence_loop() -> None:
+                    while not self.bot.is_closed():
+                        elapsed = int(time.time() - start_ts)
+                        hours, rem = divmod(elapsed, 3600)
+                        mins, _ = divmod(rem, 60)
+                        server_count = len(self.bot.guilds)
+                        await self.bot.change_presence(
+                            status=discord.Status.online,
+                            activity=discord.Game(name=f"on {server_count} servers | Up {hours}h {mins}m"),
+                        )
+                        await asyncio.sleep(60)
+
+                asyncio.create_task(_presence_loop())
             self.plugin_manager.run_all(
                 {
                     "bot": self.bot,
