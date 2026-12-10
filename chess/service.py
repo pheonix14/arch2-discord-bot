@@ -189,7 +189,7 @@ async def send_board_to_player(
     )
     file = discord.File(buf, filename="board.png")
     embed = _build_game_embed(bot, game, player_id, status_note=status_note)
-    view = None if game.finished else DMGameView(bot, game)
+    view = None if game.finished else DMGameView(bot, game, viewer_id=player_id)
 
     try:
         await user.send(embed=embed, file=file, view=view)
@@ -314,10 +314,100 @@ class DrawOfferView(discord.ui.View):
 
 
 class DMGameView(discord.ui.View):
-    def __init__(self, bot: discord.Client, game: ChessGame) -> None:
+    def __init__(
+        self,
+        bot: discord.Client,
+        game: ChessGame,
+        viewer_id: Optional[int] = None,
+        selected_from: Optional[int] = None,
+    ) -> None:
         super().__init__(timeout=None)
         self.bot = bot
         self.game = game
+        self.viewer_id = viewer_id
+        self.selected_from = selected_from
+
+        if not game.finished and viewer_id is not None and game.current_turn_id() == viewer_id:
+            self._add_piece_and_square_selects()
+
+    def _add_piece_and_square_selects(self) -> None:
+        legal_moves = list(self.game.board.legal_moves)
+        from_squares = sorted({m.from_square for m in legal_moves})
+        piece_names = {
+            pychess.PAWN: "Pawn",
+            pychess.KNIGHT: "Knight",
+            pychess.BISHOP: "Bishop",
+            pychess.ROOK: "Rook",
+            pychess.QUEEN: "Queen",
+            pychess.KING: "King",
+        }
+
+        piece_options = []
+        for sq in from_squares[:25]:
+            piece = self.game.board.piece_at(sq)
+            sq_name = pychess.square_name(sq)
+            p_label = piece_names.get(piece.piece_type, "Piece") if piece else "Piece"
+            piece_options.append(
+                discord.SelectOption(
+                    label=f"{p_label} on {sq_name}",
+                    value=str(sq),
+                    default=(self.selected_from == sq),
+                )
+            )
+
+        if piece_options:
+            piece_select = discord.ui.Select(
+                placeholder="1. Select a piece to move...",
+                options=piece_options,
+                row=0,
+            )
+
+            async def on_piece_select(interaction: discord.Interaction) -> None:
+                self.selected_from = int(piece_select.values[0])
+                new_view = DMGameView(
+                    self.bot,
+                    self.game,
+                    viewer_id=interaction.user.id,
+                    selected_from=self.selected_from,
+                )
+                await interaction.response.edit_message(view=new_view)
+
+            piece_select.callback = on_piece_select
+            self.add_item(piece_select)
+
+        if self.selected_from is not None:
+            dest_moves = [m for m in legal_moves if m.from_square == self.selected_from]
+            dest_options = []
+            seen_uci = set()
+            for m in dest_moves:
+                if m.promotion and m.promotion != pychess.QUEEN:
+                    continue
+                uci = m.uci()
+                if uci in seen_uci:
+                    continue
+                seen_uci.add(uci)
+                to_name = pychess.square_name(m.to_square)
+                san = self.game.board.san(m)
+                dest_options.append(discord.SelectOption(label=f"Move to {to_name} ({san})", value=uci))
+                if len(dest_options) >= 25:
+                    break
+
+            if dest_options:
+                dest_select = discord.ui.Select(
+                    placeholder="2. Select destination block...",
+                    options=dest_options,
+                    row=1,
+                )
+
+                async def on_dest_select(interaction: discord.Interaction) -> None:
+                    await interaction.response.defer()
+                    uci = dest_select.values[0]
+                    ok, err = await process_dm_move(self.bot, self.game, interaction.user.id, uci)
+                    if not ok and err:
+                        await interaction.followup.send(err, ephemeral=True)
+
+                dest_select.callback = on_dest_select
+                self.add_item(dest_select)
 
     @discord.ui.button(label="Show Board", style=discord.ButtonStyle.secondary)
     async def show_board(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
