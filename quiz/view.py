@@ -113,6 +113,12 @@ class QuizWinnerModeView(discord.ui.View):
         self._disable_all()
         self.stop()
 
+        if not interaction.response.is_done():
+            if from_modal:
+                await interaction.response.defer(ephemeral=True, thinking=True)
+            else:
+                await interaction.response.defer()
+
         ok, quiz, _msg, err_embed = await publish_quiz_to_channel(
             bot=self.bot,
             guild=self.guild,
@@ -135,9 +141,7 @@ class QuizWinnerModeView(discord.ui.View):
 
         if self.source_message is not None:
             if from_modal:
-                await interaction.response.send_message(embed=status_embed, ephemeral=True)
-            else:
-                await interaction.response.defer()
+                await interaction.followup.send(embed=status_embed, ephemeral=True)
             try:
                 if ok:
                     await self.source_message.delete()
@@ -148,7 +152,7 @@ class QuizWinnerModeView(discord.ui.View):
             return
 
         if from_modal:
-            await interaction.response.send_message(embed=status_embed, ephemeral=True)
+            await interaction.followup.send(embed=status_embed, ephemeral=True)
             if self._prompt_message is not None:
                 try:
                     await self._prompt_message.edit(embed=status_embed, view=None)
@@ -156,7 +160,7 @@ class QuizWinnerModeView(discord.ui.View):
                     pass
             return
 
-        await interaction.response.edit_message(embed=status_embed, view=None)
+        await interaction.edit_original_response(embed=status_embed, view=None)
 
     @discord.ui.button(label="1 Winner", style=discord.ButtonStyle.primary)
     async def one_winner_btn(
@@ -253,6 +257,9 @@ class QuizCreateModal(discord.ui.Modal, title="Create Quiz"):
             )
             return
 
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+
         pub_ok, quiz, _msg, err_embed = await publish_quiz_to_channel(
             bot=self.bot,
             guild=self.guild,
@@ -266,7 +273,7 @@ class QuizCreateModal(discord.ui.Modal, title="Create Quiz"):
         if pub_ok and quiz is not None:
             if self.on_published is not None:
                 await self.on_published(quiz)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=build_embed(
                     "Quiz Posted",
                     f"Posted typing **Quiz #{quiz['quiz_id']}** in <#{self.channel.id}>.",
@@ -275,7 +282,7 @@ class QuizCreateModal(discord.ui.Modal, title="Create Quiz"):
             )
             return
 
-        await interaction.response.send_message(embed=err_embed, ephemeral=True)
+        await interaction.followup.send(embed=err_embed, ephemeral=True)
 
 
 def build_quizbutton_panel_embed(

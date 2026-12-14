@@ -130,3 +130,25 @@ def test_reaction_quiz_unlimited_multiple_winners_stay_open(tmp_path):
     assert active["winner_count"] == 3
     assert store.close_quiz_by_id(quiz["quiz_id"]) is True
     assert store.get_active_reaction_quiz(888) is None
+
+
+def test_reaction_answer_matches_by_option_index_even_with_letter_options(tmp_path):
+    store = QuizStore(str(tmp_path / "quiz.db"))
+    quiz = store.create_quiz(
+        guild_id=1,
+        channel_id=10,
+        creator_id=99,
+        question="Pick first letter",
+        options=["B", "C"],
+        correct_answer="B",
+        reward_amount=300,
+        reaction_only=True,
+        max_winners=1,
+    )
+    store.set_quiz_message_id(quiz["quiz_id"], 999)
+
+    wrong_status, _ = store.submit_reaction_answer(999, 101, "B")
+    assert wrong_status == "wrong"
+
+    right_status, _ = store.submit_reaction_answer(999, 102, "A")
+    assert right_status == "correct"

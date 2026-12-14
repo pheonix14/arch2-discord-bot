@@ -227,12 +227,30 @@ class QuizStore:
                     return True
         return False
 
+    @staticmethod
+    def _matches_reaction_label(guess: str, options: List[str], correct_answer: str) -> bool:
+        """Match a reaction option label (A-D) strictly by option index."""
+        clean_guess = guess.strip().lower()
+        clean_correct = correct_answer.strip().lower()
+        label_to_idx = {"a": 0, "b": 1, "c": 2, "d": 3}
+        guess_idx = label_to_idx.get(clean_guess)
+        if guess_idx is None or guess_idx >= len(options):
+            return False
+        if options[guess_idx].strip().lower() == clean_correct:
+            return True
+        if clean_correct in label_to_idx:
+            has_text_match = any(opt.strip().lower() == clean_correct for opt in options)
+            if not has_text_match:
+                return guess_idx == label_to_idx[clean_correct]
+        return False
+
     def _evaluate_attempt(
         self,
         conn: sqlite3.Connection,
         row: sqlite3.Row,
         user_id: int,
         guess: str,
+        is_reaction: bool = False,
     ) -> Tuple[str, Dict[str, Any]]:
         quiz = self._row_to_dict(row)
         attempt = conn.execute(
@@ -247,7 +265,8 @@ class QuizStore:
             (quiz["quiz_id"], user_id, time.time()),
         )
 
-        if self._matches_answer(guess, quiz["options"], quiz["correct_answer"]):
+        matcher = self._matches_reaction_label if is_reaction else self._matches_answer
+        if matcher(guess, quiz["options"], quiz["correct_answer"]):
             new_winner_count = quiz["winner_count"] + 1
             new_winner_id = quiz["winner_id"] if quiz["winner_id"] is not None else user_id
             max_winners = quiz["max_winners"]
@@ -263,6 +282,23 @@ class QuizStore:
             return "correct", quiz
 
         return "wrong", quiz
+
+    def _commit_attempt(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        user_id: int,
+        guess: str,
+        is_reaction: bool,
+    ) -> Tuple[str, Dict[str, Any]]:
+        status, updated_quiz = self._evaluate_attempt(
+            conn, row, user_id, guess, is_reaction=is_reaction
+        )
+        if status == "already_attempted":
+            conn.execute("ROLLBACK")
+            return status, updated_quiz
+        conn.execute("COMMIT")
+        return status, updated_quiz
 
     def submit_answer(
         self,
@@ -296,12 +332,7 @@ class QuizStore:
                     conn.execute("ROLLBACK")
                     return "reaction_only", quiz
 
-                status, updated_quiz = self._evaluate_attempt(conn, row, user_id, guess)
-                if status == "already_attempted":
-                    conn.execute("ROLLBACK")
-                    return status, updated_quiz
-                conn.execute("COMMIT")
-                return status, updated_quiz
+                return self._commit_attempt(conn, row, user_id, guess, is_reaction=False)
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
@@ -333,12 +364,7 @@ class QuizStore:
                     conn.execute("ROLLBACK")
                     return "no_quiz", None
 
-                status, updated_quiz = self._evaluate_attempt(conn, row, user_id, guess)
-                if status == "already_attempted":
-                    conn.execute("ROLLBACK")
-                    return status, updated_quiz
-                conn.execute("COMMIT")
-                return status, updated_quiz
+                return self._commit_attempt(conn, row, user_id, guess, is_reaction=True)
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
