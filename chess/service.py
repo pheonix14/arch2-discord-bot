@@ -13,11 +13,11 @@ from helper import build_embed
 
 def _import_python_chess():
     """Import site-packages python-chess without being shadowed by local chess/."""
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    repo_root = os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     orig_path = list(sys.path)
     orig_mod = sys.modules.pop("chess", None)
     try:
-        sys.path = [p for p in orig_path if os.path.abspath(p or ".") != repo_root]
+        sys.path = [p for p in orig_path if os.path.normcase(os.path.abspath(p or ".")) != repo_root]
         import importlib
 
         return importlib.import_module("chess")
@@ -28,6 +28,63 @@ def _import_python_chess():
 
 
 pychess = _import_python_chess()
+
+MATERIAL_VALUES = {
+    pychess.PAWN: 1,
+    pychess.KNIGHT: 3,
+    pychess.BISHOP: 3,
+    pychess.ROOK: 5,
+    pychess.QUEEN: 9,
+}
+
+TIME_LIMIT_PRESETS: list[tuple[str, str]] = [
+    ("No Limit", "none"),
+    ("3 Minutes", "3m"),
+    ("5 Minutes", "5m"),
+    ("10 Minutes", "10m"),
+    ("15 Minutes", "15m"),
+    ("30 Minutes", "30m"),
+]
+
+
+def parse_time_limit(raw: Optional[str]) -> Optional[int]:
+    """Parse a match time limit string ('none', '5m', '10') into seconds, or None for unlimited."""
+    if raw is None:
+        return None
+    cleaned = str(raw).strip().lower()
+    if not cleaned or cleaned in ("none", "unlimited", "off", "0", "0m"):
+        return None
+    if cleaned.endswith("m"):
+        cleaned = cleaned[:-1].strip()
+    if not cleaned.isdigit():
+        raise ValueError("Time limit must be `none` or minutes like `3m`, `5m`, `10m`, `15m`, `30m`.")
+    minutes = int(cleaned)
+    if minutes < 1 or minutes > 180:
+        raise ValueError("Time limit must be between 1 and 180 minutes (or `none`).")
+    return minutes * 60
+
+
+def format_time_limit(seconds: Optional[int]) -> str:
+    """Format a time limit duration in seconds into human-readable text."""
+    if not seconds:
+        return "No Time Limit"
+    mins, secs = divmod(int(seconds), 60)
+    if secs == 0:
+        return f"{mins} min"
+    return f"{mins}m {secs}s"
+
+
+def calculate_material_score(board) -> tuple[int, int]:
+    """Return (white_points, black_points) using standard chess piece values."""
+    white_pts = 0
+    black_pts = 0
+    for piece in board.piece_map().values():
+        val = MATERIAL_VALUES.get(piece.piece_type, 0)
+        if piece.color == pychess.WHITE:
+            white_pts += val
+        else:
+            black_pts += val
+    return white_pts, black_pts
 
 
 @dataclass
