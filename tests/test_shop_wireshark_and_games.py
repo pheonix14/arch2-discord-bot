@@ -196,3 +196,21 @@ async def test_games_list_shows_all_fun_and_games_commands_and_filters(tmp_path,
     assert "list of all" in full_text
     for expected in ("flip", "grab", "chess", "cb", "quiz", "work", "daily", "rip", "wireshark", "tools"):
         assert expected in full_text
+
+
+def test_resolve_message_prefixes_supports_managed_bot_role_mention():
+    from helper import is_command_message, resolve_message_prefixes
+
+    other_role = types.SimpleNamespace(id=777, tags=types.SimpleNamespace(bot_id=999))
+    bot_role = types.SimpleNamespace(id=555, tags=types.SimpleNamespace(bot_id=1580095632390230108))
+    guild = types.SimpleNamespace(id=1, roles=[other_role, bot_role])
+    bot = types.SimpleNamespace(
+        user=types.SimpleNamespace(id=1580095632390230108),
+        preference_store=None,
+        engine=types.SimpleNamespace(config={"command_prefix": "!"}),
+    )
+    msg = types.SimpleNamespace(content="<@&555> help", guild=guild)
+    prefixes = resolve_message_prefixes(bot, msg)
+    assert "<@&555> " in prefixes
+    assert "<@&777> " not in prefixes
+    assert is_command_message(bot, msg) is True

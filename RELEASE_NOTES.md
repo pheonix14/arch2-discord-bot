@@ -1,6 +1,6 @@
-# Release Notes — V2.5
+# Release Notes — V2.56.3
 
-## What's New in V2.5
+## What's New in V2.56.3
 - **Chess Fixes, Persistence, Time Limits & Channel Updates**:
   - Fixed DM typed move/resign bug (`plugins/chess_plugin.py`), checkmate/stalemate/end-game finalization, and Solo AI draw/leaderboard guards; added **Claim Draw** (threefold repetition & 50-move rule) and stale DM button cleanup.
   - Added SQLite game & timer persistence (`data/chess.db`) with `DynamicItem` buttons so active matches survive restarts and hot-reloads.

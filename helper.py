@@ -373,10 +373,17 @@ def get_active_prefix(bot: commands.Bot, guild_id: Optional[int]) -> str:
 
 
 def resolve_message_prefixes(bot: commands.Bot, message: discord.Message) -> List[str]:
-    """Return all valid prefixes for a message: @mention, 'archy ', and custom prefix."""
+    """Return all valid prefixes for a message: @mention, managed @role, 'archy ', and custom prefix."""
     guild_id = message.guild.id if message.guild else None
     custom = get_active_prefix(bot, guild_id)
     prefixes = list(commands.when_mentioned(bot, message))
+    bot_user = getattr(bot, "user", None)
+    if message.guild is not None and bot_user is not None:
+        for role in getattr(message.guild, "roles", ()) or ():
+            tags = getattr(role, "tags", None)
+            if tags is not None and getattr(tags, "bot_id", None) == bot_user.id:
+                prefixes.append(f"<@&{role.id}> ")
+                break
     prefixes.append(custom)
     if message.content.lower().startswith("archy "):
         prefixes.append(message.content[:6])
