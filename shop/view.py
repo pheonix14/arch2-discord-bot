@@ -16,6 +16,7 @@ CATEGORY_LABELS = {
     "all": "All Items",
     "font": "Fonts",
     "background": "Backgrounds",
+    "tools": "Tools",
     "secret": "Secrets",
 }
 
@@ -75,18 +76,16 @@ class ShopView(discord.ui.View):
             self.buy_btn.disabled = True
             self.equip_btn.disabled = True
 
-        self.cat_all_btn.style = (
-            discord.ButtonStyle.primary if self.category == "all" else discord.ButtonStyle.secondary
-        )
-        self.cat_font_btn.style = (
-            discord.ButtonStyle.primary if self.category == "font" else discord.ButtonStyle.secondary
-        )
-        self.cat_bg_btn.style = (
-            discord.ButtonStyle.primary if self.category == "background" else discord.ButtonStyle.secondary
-        )
-        self.cat_secret_btn.style = (
-            discord.ButtonStyle.primary if self.category == "secret" else discord.ButtonStyle.secondary
-        )
+        for cat_key, btn in (
+            ("all", self.cat_all_btn),
+            ("font", self.cat_font_btn),
+            ("background", self.cat_bg_btn),
+            ("tools", self.cat_tools_btn),
+            ("secret", self.cat_secret_btn),
+        ):
+            btn.style = (
+                discord.ButtonStyle.primary if self.category == cat_key else discord.ButtonStyle.secondary
+            )
 
     def build_current_embed(self) -> discord.Embed:
         embed, _ = self.build_current_payload(include_image=False)
@@ -202,6 +201,12 @@ class ShopView(discord.ui.View):
     @discord.ui.button(label="Backgrounds", style=discord.ButtonStyle.secondary, row=0)
     async def cat_bg_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         self.category = "background"
+        self.index = 0
+        await self._edit_view(interaction)
+
+    @discord.ui.button(label="Tools", style=discord.ButtonStyle.secondary, row=0)
+    async def cat_tools_btn(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.category = "tools"
         self.index = 0
         await self._edit_view(interaction)
 

@@ -60,10 +60,19 @@ DEFAULT_SHOP_ITEMS = [
         1,
     ),
     (
+        "tool_wireshark",
+        "Wireshark",
+        1300,
+        "Scan up to 10 recently active members with > 0 AC (wallet + total balance). Limit: 1 per user.",
+        "tools",
+        1,
+        1,
+    ),
+    (
         "secret_1",
-        "Secret One",
-        777,
-        "Mystery element to be revealed later. Limit: 1 per user.",
+        "John the Ripper",
+        800,
+        "Revealed Secret #1: Unlocks `rip @username` to steal 5-10% wallet AC at 40% success. Limit: 1 per user.",
         "secret",
         1,
         1,
@@ -189,7 +198,7 @@ class ShopStore:
         query = (
             f"SELECT item_id, name, price, description, category, max_quantity, enabled "
             f"FROM shop_items {where} "
-            f"ORDER BY CASE category WHEN 'font' THEN 1 WHEN 'background' THEN 2 WHEN 'secret' THEN 3 ELSE 4 END, price ASC, item_id ASC"
+            f"ORDER BY CASE category WHEN 'font' THEN 1 WHEN 'background' THEN 2 WHEN 'tools' THEN 3 WHEN 'secret' THEN 4 ELSE 5 END, price ASC, item_id ASC"
         )
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()

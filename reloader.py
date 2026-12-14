@@ -21,6 +21,18 @@ ALLOWED_EVENTS = {
     EVENT_TYPE_MOVED,
 }
 
+FEATURE_PACKAGES = (
+    "chess",
+    "eco",
+    "rank",
+    "grabber",
+    "pogo_link",
+    "profile",
+    "shop",
+    "quiz",
+    "storage",
+)
+
 
 class _HotReloadHandler(FileSystemEventHandler):
     """Debounced watchdog handler reacting strictly to actual file writes/deletes."""
@@ -59,16 +71,7 @@ class _HotReloadHandler(FileSystemEventHandler):
             return "core"
         if top in ("commands", "plugins", "slash_commands"):
             return top
-        if top in (
-            "eco",
-            "rank",
-            "grabber",
-            "pogo_link",
-            "profile",
-            "shop",
-            "quiz",
-            "storage",
-        ):
+        if top in FEATURE_PACKAGES:
             return "modules"
         return ""
 
@@ -162,14 +165,7 @@ class WatchdogReloader:
             "plugins",
             "slash_commands",
             "config",
-            "eco",
-            "rank",
-            "grabber",
-            "pogo_link",
-            "profile",
-            "shop",
-            "quiz",
-            "storage",
+            *FEATURE_PACKAGES,
         ]
         self._seed_mtimes(watch_dirs)
         self.observer = Observer()
@@ -194,16 +190,8 @@ class WatchdogReloader:
 
 def purge_feature_modules() -> None:
     """Clear cached feature package imports so updated modules reload cleanly."""
-    prefixes = (
-        "eco",
-        "rank",
-        "grabber",
-        "pogo_link",
-        "profile",
-        "shop",
-        "quiz",
-        "storage",
-    )
     for mod_name in list(sys.modules.keys()):
-        if mod_name in prefixes or mod_name.startswith(tuple(f"{p}." for p in prefixes)):
+        if mod_name in FEATURE_PACKAGES or mod_name.startswith(
+            tuple(f"{p}." for p in FEATURE_PACKAGES)
+        ):
             sys.modules.pop(mod_name, None)

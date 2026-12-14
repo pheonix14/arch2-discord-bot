@@ -5,11 +5,11 @@ from discord.ext import commands
 from chess.games_filter import (
     AVAILABLE_GAMES,
     add_channel_filter,
-    get_guild_filters,
+    build_games_list_embed,
     remove_channel_filter,
 )
 from command import BasePrefixCommand
-from helper import build_embed
+from helper import build_embed, get_active_prefix
 from rank.rankcmd import is_rank_admin
 
 
@@ -21,18 +21,12 @@ class GamesCommand(BasePrefixCommand):
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:
         if not args or str(args[0]).lower() == "list":
-            games_str = ", ".join(f"`{g}`" for g in AVAILABLE_GAMES)
-            lines = [f"**Available games:** {games_str}"]
-            if ctx.guild:
-                filters = get_guild_filters(ctx.guild.id)
-                if filters:
-                    lines.append("\n**Channel Filters:**")
-                    for game_name, ch_ids in filters.items():
-                        ch_mentions = ", ".join(f"<#{cid}>" for cid in ch_ids)
-                        lines.append(f"- `{game_name}`: {ch_mentions}")
-                else:
-                    lines.append("\nNo channel filters set (all channels allowed).")
-            await ctx.reply(embed=build_embed("Games & Channel Filters", "\n".join(lines)), mention_author=False)
+            guild_id = ctx.guild.id if ctx.guild else None
+            prefix = get_active_prefix(self.bot, guild_id)
+            await ctx.reply(
+                embed=build_games_list_embed(guild_id, prefix),
+                mention_author=False,
+            )
             return
 
         if ctx.guild is None:

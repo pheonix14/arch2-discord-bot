@@ -15,9 +15,10 @@ Modular Discord bot built on a plug-and-play plugin, prefix command, and slash c
 - `rank/` - Weekly, monthly, yearly, and all-time XP tracking
 - `grabber/` - Random active-chat ArchCoins drops
 - `quiz/` - Server quizzes with automated `300-500 AC` rewards
-- `shop/` - Interactive button-driven shop for profile card fonts, backgrounds, and items
+- `shop/` - Interactive button-driven shop for profile card fonts, backgrounds, tools (`Wireshark` & `!wireshark`, `!tools`), and revealed secrets (`John the Ripper` & `!rip @user`)
 - `profile/` - Persistent user profiles preserving original usernames across nickname changes
-- `pogo_link/` - Hidden PogoBot project milestone reward integration
+- `chess/` - SQLite-persisted DM & Solo AI chess (`data/chess.db`), selectable match timers, material tiebreakers, live channel board updates, and `!games list` directory
+- `pogo_link/` - Real-time PogoBot reward mediator (`!pogo`, `!pogoidset <id>`, `!pogo_admin`) linking Pogo Member IDs to Discord accounts
 
 ## Setup
 

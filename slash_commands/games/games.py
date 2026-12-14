@@ -6,10 +6,10 @@ from discord import app_commands
 from chess.games_filter import (
     AVAILABLE_GAMES,
     add_channel_filter,
-    get_guild_filters,
+    build_games_list_embed,
     remove_channel_filter,
 )
-from helper import build_embed
+from helper import build_embed, get_active_prefix
 from rank.rankcmd import is_rank_admin
 from slash import BaseSlashCommand
 
@@ -22,20 +22,14 @@ class GamesSlashGroup(BaseSlashCommand):
     def build_command(self) -> app_commands.Group:
         group = app_commands.Group(name=self.name, description=self.description)
 
-        @group.command(name="list", description="List all available games and current channel filters.")
+        bot = self.bot
+
+        @group.command(name="list", description="List all fun & games commands and current channel filters.")
         async def list_sub(interaction: discord.Interaction) -> None:
-            games_str = ", ".join(f"`{g}`" for g in AVAILABLE_GAMES)
-            lines = [f"**Available games:** {games_str}"]
-            if interaction.guild_id:
-                filters = get_guild_filters(interaction.guild_id)
-                if filters:
-                    lines.append("\n**Channel Filters:**")
-                    for game_name, ch_ids in filters.items():
-                        ch_mentions = ", ".join(f"<#{cid}>" for cid in ch_ids)
-                        lines.append(f"- `{game_name}`: {ch_mentions}")
-                else:
-                    lines.append("\nNo channel filters set (all channels allowed).")
-            await interaction.response.send_message(embed=build_embed("Games & Channel Filters", "\n".join(lines)))
+            prefix = get_active_prefix(bot, interaction.guild_id)
+            await interaction.response.send_message(
+                embed=build_games_list_embed(interaction.guild_id, prefix)
+            )
 
         @group.command(name="filter", description="Admin: Allow a game's commands in a specific channel.")
         @app_commands.describe(game="Game name (chess, quiz, all)", channel="Channel to allow")

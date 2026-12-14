@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
 import discord
 from discord.ext import commands
@@ -91,7 +91,7 @@ def get_latency_ms(bot: commands.Bot) -> Optional[int]:
 def build_embed(
     title: str,
     description: str = "",
-    color: int = 0x2B2D31,
+    color: int | discord.Color = 0x2B2D31,
     fields: Optional[List[Tuple[str, str, bool]]] = None,
     footer: Optional[str] = None,
 ) -> discord.Embed:
@@ -137,12 +137,45 @@ def build_start_embed(bot: commands.Bot, prefix: str) -> discord.Embed:
     )
 
 
+def extract_user_id(token: str) -> Optional[int]:
+    """Parse a Discord user ID from a mention (<@id>/<@!id>) or numeric string."""
+    clean = token.strip()
+    match = re.match(r"^<@!?(\d+)>$", clean) or re.match(r"^(\d+)$", clean)
+    return int(match.group(1)) if match else None
+
+
 def resolve_member(guild: discord.Guild, token: str) -> Optional[discord.Member]:
     """Resolve a guild member from a mention, numeric ID, or username."""
-    match = re.match(r"^<@!?(\d+)>$", token) or re.match(r"^(\d+)$", token)
-    if match:
-        return guild.get_member(int(match.group(1)))
+    uid = extract_user_id(token)
+    if uid is not None:
+        return guild.get_member(uid)
     return guild.get_member_named(token)
+
+
+async def resolve_member_or_fetch(
+    guild: discord.Guild,
+    token: str,
+    *,
+    mentions: Sequence[Any] = (),
+    bot_id: Optional[int] = None,
+) -> Optional[discord.abc.User]:
+    """Resolve a cached guild member, falling back to non-bot mentions or guild.fetch_member."""
+    member = resolve_member(guild, token)
+    if member is not None:
+        return member
+    uid = extract_user_id(token)
+    for m in mentions or ():
+        mid = getattr(m, "id", None)
+        if mid is None or (bot_id is not None and mid == bot_id):
+            continue
+        if uid is None or mid == uid:
+            return m
+    if uid is not None and hasattr(guild, "fetch_member"):
+        try:
+            return await guild.fetch_member(uid)
+        except Exception:
+            return None
+    return None
 
 
 def get_minimal_permissions() -> discord.Permissions:
@@ -373,10 +406,17 @@ def get_active_prefix(bot: commands.Bot, guild_id: Optional[int]) -> str:
 
 
 def resolve_message_prefixes(bot: commands.Bot, message: discord.Message) -> List[str]:
-    """Return all valid prefixes for a message: @mention, 'archy ', and custom prefix."""
+    """Return all valid prefixes for a message: @mention, managed @role, 'archy ', and custom prefix."""
     guild_id = message.guild.id if message.guild else None
     custom = get_active_prefix(bot, guild_id)
     prefixes = list(commands.when_mentioned(bot, message))
+    bot_user = getattr(bot, "user", None)
+    if message.guild is not None and bot_user is not None:
+        for role in getattr(message.guild, "roles", ()) or ():
+            tags = getattr(role, "tags", None)
+            if tags is not None and getattr(tags, "bot_id", None) == bot_user.id:
+                prefixes.append(f"<@&{role.id}> ")
+                break
     prefixes.append(custom)
     if message.content.lower().startswith("archy "):
         prefixes.append(message.content[:6])
@@ -556,7 +596,7 @@ def build_help_pages(
         buckets.setdefault(cat, {"prefix": [], "slash": []})
         buckets[cat]["slash"].append(f"`/{cmd.name}` - {cmd.description}")
 
-    order = ["Core", "Economy", "Shop", "Profile", "Rank", "Grabber", "Quiz"]
+    order = ["Core", "Economy", "Shop", "Tools", "Games", "Chess", "Profile", "Rank", "Grabber", "Quiz", "Pogo Link"]
     ordered_cats = [c for c in order if c in buckets] + [
         c for c in sorted(buckets.keys()) if c not in order
     ]

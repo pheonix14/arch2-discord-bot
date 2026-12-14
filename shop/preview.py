@@ -10,34 +10,93 @@ PREVIEW_WIDTH = 720
 PREVIEW_HEIGHT = 220
 
 
+_BADGE_SPECS: Dict[str, Dict[str, Any]] = {
+    "secret_1": {
+        "icon": "john_the_ripper.png",
+        "accent": (237, 66, 69, 220),
+        "subtitle": "Unlocks: rip @username (5-10% @ 40%)",
+    },
+    "tool_wireshark": {
+        "icon": "wireshark.png",
+        "accent": (22, 121, 214, 220),
+        "subtitle": "Unlocks: wireshark (10 active >0 AC, 60m cooldown)",
+    },
+}
+
+
+def _render_badge_card(item: Dict[str, Any]) -> Image.Image:
+    """Render a dark badge preview card shared by secret and tool shop items."""
+    item_id = item.get("item_id", "")
+    name = item.get("name", "Item")
+    price = int(item.get("price", 0))
+    category = item.get("category", "secret")
+    spec = _BADGE_SPECS.get(item_id, {})
+    accent = spec.get(
+        "accent",
+        (22, 121, 214, 210) if category == "tools" else (237, 66, 69, 200),
+    )
+
+    canvas = Image.new("RGBA", (PREVIEW_WIDTH, PREVIEW_HEIGHT), (16, 18, 26, 255))
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle(
+        (16, 16, PREVIEW_WIDTH - 16, PREVIEW_HEIGHT - 16),
+        radius=20,
+        fill=(24, 26, 38, 255),
+        outline=accent,
+        width=2,
+    )
+    title_font = _load_font(FONT_MAP["default"][0], 34)
+    sub_font = _load_font(FONT_MAP["default"][1], 20)
+    small_font = _load_font(FONT_MAP["font_mono"][1], 16)
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    icon_name = spec.get("icon")
+    icon_path = os.path.join(base_dir, "assets", icon_name) if icon_name else ""
+    subtitle_detail = spec.get("subtitle", "Mystery Element (Pending Reveal)")
+    subtitle = f"ID: {item_id}   |   {subtitle_detail}"
+
+    if icon_path and os.path.exists(icon_path):
+        draw.rounded_rectangle(
+            (42, 46, 162, 166),
+            radius=18,
+            fill=(248, 249, 252, 255),
+            outline=accent,
+            width=2,
+        )
+        icon_img = ImageOps.contain(
+            Image.open(icon_path).convert("RGBA"),
+            (104, 104),
+            method=Image.Resampling.LANCZOS,
+        )
+        ix = 42 + (120 - icon_img.width) // 2
+        iy = 46 + (120 - icon_img.height) // 2
+        canvas.paste(icon_img, (ix, iy), icon_img)
+    else:
+        draw.rounded_rectangle(
+            (42, 46, 162, 166),
+            radius=18,
+            fill=(36, 39, 56, 255),
+            outline=accent,
+            width=2,
+        )
+        q_font = _load_font(FONT_MAP["default"][0], 64)
+        draw.text((86, 70), "?", font=q_font, fill=accent)
+
+    draw.text((196, 54), name.upper(), font=title_font, fill=(255, 255, 255, 255))
+    draw.text((196, 102), f"Price: {price} AC   |   Limit: 1 per user", font=sub_font, fill=(210, 214, 226, 255))
+    draw.text((196, 138), subtitle, font=small_font, fill=(150, 158, 178, 255))
+    return canvas
+
+
 def render_shop_preview_png(item: Dict[str, Any], bg_path: str) -> io.BytesIO:
-    """Render a PNG demo preview card for a shop font, background, or secret item."""
+    """Render a PNG demo preview card for a shop font, background, tool, or secret item."""
     category = item.get("category", "general")
     item_id = item.get("item_id", "")
     name = item.get("name", "Item")
     price = int(item.get("price", 0))
 
-    if category == "secret":
-        canvas = Image.new("RGBA", (PREVIEW_WIDTH, PREVIEW_HEIGHT), (16, 18, 26, 255))
-        draw = ImageDraw.Draw(canvas)
-        draw.rounded_rectangle(
-            (16, 16, PREVIEW_WIDTH - 16, PREVIEW_HEIGHT - 16),
-            radius=20,
-            fill=(24, 26, 38, 255),
-            outline=(237, 66, 69, 200),
-            width=2,
-        )
-        title_font = _load_font(FONT_MAP["default"][0], 34)
-        sub_font = _load_font(FONT_MAP["default"][1], 20)
-        small_font = _load_font(FONT_MAP["font_mono"][1], 16)
-
-        draw.rounded_rectangle((42, 46, 162, 166), radius=18, fill=(36, 39, 56, 255), outline=(237, 66, 69, 180), width=2)
-        q_font = _load_font(FONT_MAP["default"][0], 64)
-        draw.text((86, 70), "?", font=q_font, fill=(237, 66, 69, 255))
-
-        draw.text((196, 54), name.upper(), font=title_font, fill=(255, 255, 255, 255))
-        draw.text((196, 102), f"Price: {price} AC   |   Limit: 1 per user", font=sub_font, fill=(210, 214, 226, 255))
-        draw.text((196, 138), f"ID: {item_id}   |   Mystery Element (Pending Reveal)", font=small_font, fill=(150, 158, 178, 255))
+    if category in ("secret", "tools"):
+        canvas = _render_badge_card(item)
     else:
         if os.path.exists(bg_path):
             bg = Image.open(bg_path).convert("RGBA")

@@ -1,16 +1,22 @@
 from typing import Any
 
-import discord
 from discord.ext import commands
 
 from chess.games_filter import is_channel_allowed
-from chess.ranks import get_weekly_leaderboard, record_chess_result
+from chess.ranks import get_weekly_leaderboard
 from chess.service import (
     ChallengeView,
     broadcast_game_state,
+    build_challenge_embed,
+    claim_draw_game,
+    extract_challenge_time_limit,
+    format_time_limit,
     get_chess_manager,
+    parse_solo_args,
     process_dm_move,
+    resign_game,
     send_board_to_player,
+    start_match_timer,
 )
 from command import BasePrefixCommand
 from helper import build_embed
@@ -19,7 +25,10 @@ from helper import build_embed
 class ChessCommand(BasePrefixCommand):
     name = "chess"
     description = "Play real-time chess through DMs."
-    usage = "chess solo [easy|medium|hard] | chess challenge @user | chess move <move> | chess board | chess resign | chess rank"
+    usage = (
+        "chess solo [easy|medium|hard] [time] | chess challenge @user [time] | "
+        "chess move <move> | chess board | chess draw | chess resign | chess rank"
+    )
     category = "Chess"
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:
@@ -55,18 +64,28 @@ class ChessCommand(BasePrefixCommand):
             if manager.get_game(ctx.author.id):
                 await ctx.reply("You are already in an active chess match.", mention_author=False)
                 return
-            difficulty = str(args[1]).lower() if len(args) > 1 else "medium"
-            if difficulty not in ("easy", "medium", "hard"):
-                difficulty = "medium"
+            try:
+                difficulty, time_limit_seconds = parse_solo_args(args[1:])
+            except ValueError as exc:
+                await ctx.reply(embed=build_embed("Invalid Time Limit", str(exc)), mention_author=False)
+                return
+
             game = manager.create_solo_game(
                 ctx.author.id,
                 difficulty=difficulty,
                 guild_channel_id=ctx.channel.id if ctx.guild else None,
+                time_limit_seconds=time_limit_seconds,
+            )
+            start_match_timer(self.bot, game)
+            timer_line = (
+                f"\n**Time Limit:** {format_time_limit(time_limit_seconds)} (<t:{int(game.ends_at)}:R>)"
+                if game.ends_at is not None
+                else ""
             )
             await ctx.reply(
                 embed=build_embed(
                     "Solo Chess Started!",
-                    f"Playing against **Archy AI ({difficulty.title()})**.\nCheck your DMs to play in real time!",
+                    f"Playing against **Archy AI ({difficulty.title()})**.{timer_line}\nCheck your DMs to play in real time!",
                 ),
                 mention_author=False,
             )
@@ -88,7 +107,7 @@ class ChessCommand(BasePrefixCommand):
                 )
                 return
             if not mentions:
-                await ctx.reply(embed=build_embed("Chess Usage", "`chess challenge @user`"), mention_author=False)
+                await ctx.reply(embed=build_embed("Chess Usage", "`chess challenge @user [5m|10m|none]`"), mention_author=False)
                 return
             opponent = mentions[0]
             if opponent.bot or opponent.id == ctx.author.id:
@@ -104,17 +123,21 @@ class ChessCommand(BasePrefixCommand):
                 )
                 return
 
+            try:
+                time_limit_seconds = extract_challenge_time_limit(args)
+            except ValueError as exc:
+                await ctx.reply(embed=build_embed("Invalid Time Limit", str(exc)), mention_author=False)
+                return
+
             view = ChallengeView(
                 bot=self.bot,
                 challenger_id=ctx.author.id,
                 opponent_id=opponent.id,
                 guild_channel_id=ctx.channel.id if ctx.guild else None,
+                time_limit_seconds=time_limit_seconds,
             )
             await ctx.reply(
-                embed=build_embed(
-                    "Chess Challenge",
-                    f"{opponent.mention}, {ctx.author.mention} challenges you to a real-time DM chess match!",
-                ),
+                embed=build_challenge_embed(ctx.author.id, opponent.id, time_limit_seconds),
                 view=view,
                 mention_author=False,
             )
@@ -141,16 +164,18 @@ class ChessCommand(BasePrefixCommand):
                 await ctx.reply("Could not DM you. Please enable DMs.", mention_author=False)
             return
 
-        if sub == "resign":
-            winner_id = game.opponent_id(ctx.author.id)
-            manager.end_game(game)
-            record_chess_result(game.white_id, game.black_id, winner_id=winner_id)
-            await ctx.reply("You resigned the chess match.", mention_author=False)
-            await broadcast_game_state(
-                self.bot,
-                game,
-                status_note=f"**<@{ctx.author.id}> resigned. <@{winner_id}> wins!**",
+        if sub in ("draw", "claim"):
+            ok, info = await claim_draw_game(self.bot, game, ctx.author.id)
+            await ctx.reply(
+                f"Draw claimed ({info})." if ok else info,
+                mention_author=False,
             )
+            return
+
+        if sub == "resign":
+            ok = await resign_game(self.bot, game, ctx.author.id)
+            if ok:
+                await ctx.reply("You resigned the chess match.", mention_author=False)
             return
 
         await ctx.reply(embed=build_embed("Chess Usage", f"`{self.usage}`"), mention_author=False)
