@@ -61,9 +61,9 @@ DEFAULT_SHOP_ITEMS = [
     ),
     (
         "secret_1",
-        "Secret One",
-        777,
-        "Mystery element to be revealed later. Limit: 1 per user.",
+        "John the Ripper",
+        800,
+        "Revealed Secret #1: Unlocks `rip @username` to steal 5-10% wallet AC at 40% success. Limit: 1 per user.",
         "secret",
         1,
         1,

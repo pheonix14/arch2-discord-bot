@@ -32,12 +32,33 @@ def render_shop_preview_png(item: Dict[str, Any], bg_path: str) -> io.BytesIO:
         small_font = _load_font(FONT_MAP["font_mono"][1], 16)
 
         draw.rounded_rectangle((42, 46, 162, 166), radius=18, fill=(36, 39, 56, 255), outline=(237, 66, 69, 180), width=2)
-        q_font = _load_font(FONT_MAP["default"][0], 64)
-        draw.text((86, 70), "?", font=q_font, fill=(237, 66, 69, 255))
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ripper_icon = os.path.join(base_dir, "assets", "john_the_ripper.png")
+        subtitle = f"ID: {item_id}   |   Mystery Element (Pending Reveal)"
+        if item_id == "secret_1" and os.path.exists(ripper_icon):
+            draw.rounded_rectangle(
+                (42, 46, 162, 166),
+                radius=18,
+                fill=(248, 249, 252, 255),
+                outline=(237, 66, 69, 220),
+                width=2,
+            )
+            icon_img = ImageOps.contain(
+                Image.open(ripper_icon).convert("RGBA"),
+                (104, 104),
+                method=Image.Resampling.LANCZOS,
+            )
+            ix = 42 + (120 - icon_img.width) // 2
+            iy = 46 + (120 - icon_img.height) // 2
+            canvas.paste(icon_img, (ix, iy), icon_img)
+            subtitle = f"ID: {item_id}   |   Unlocks: rip @username (5-10% @ 40%)"
+        else:
+            q_font = _load_font(FONT_MAP["default"][0], 64)
+            draw.text((86, 70), "?", font=q_font, fill=(237, 66, 69, 255))
 
         draw.text((196, 54), name.upper(), font=title_font, fill=(255, 255, 255, 255))
         draw.text((196, 102), f"Price: {price} AC   |   Limit: 1 per user", font=sub_font, fill=(210, 214, 226, 255))
-        draw.text((196, 138), f"ID: {item_id}   |   Mystery Element (Pending Reveal)", font=small_font, fill=(150, 158, 178, 255))
+        draw.text((196, 138), subtitle, font=small_font, fill=(150, 158, 178, 255))
     else:
         if os.path.exists(bg_path):
             bg = Image.open(bg_path).convert("RGBA")

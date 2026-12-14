@@ -228,6 +228,61 @@ class EcoLedger:
             self.get_account(guild_id, to_user_id),
         )
 
+    def steal_wallet_percent(
+        self,
+        guild_id: int,
+        victim_id: int,
+        thief_id: int,
+        percent: int,
+        note: str = "john_the_ripper",
+    ) -> Tuple[int, Dict[str, int], Dict[str, int]]:
+        """Atomically steal `percent`% (min 1 AC, capped at wallet) of victim's wallet."""
+        if victim_id == thief_id:
+            raise EconomyError("You cannot target yourself.")
+        if percent <= 0 or percent > 100:
+            raise EconomyError("Steal percentage must be between 1 and 100.")
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._ensure_account(conn, guild_id, victim_id)
+                self._ensure_account(conn, guild_id, thief_id)
+                row = conn.execute(
+                    "SELECT wallet FROM eco_accounts WHERE guild_id = ? AND user_id = ?",
+                    (guild_id, victim_id),
+                ).fetchone()
+                victim_wallet = int(row["wallet"]) if row else 0
+                if victim_wallet <= 0:
+                    raise EconomyError("Target's wallet is empty.")
+
+                stolen = max(1, min(victim_wallet, (victim_wallet * percent) // 100))
+                conn.execute(
+                    """
+                    UPDATE eco_accounts
+                    SET wallet = wallet - ?, updated_at = ?
+                    WHERE guild_id = ? AND user_id = ?
+                    """,
+                    (stolen, now, guild_id, victim_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE eco_accounts
+                    SET wallet = wallet + ?, updated_at = ?
+                    WHERE guild_id = ? AND user_id = ?
+                    """,
+                    (stolen, now, guild_id, thief_id),
+                )
+                self._record_tx(conn, guild_id, victim_id, thief_id, stolen, "rip", note)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return (
+            stolen,
+            self.get_account(guild_id, thief_id),
+            self.get_account(guild_id, victim_id),
+        )
+
     def deposit(self, guild_id: int, user_id: int, amount: Optional[int]) -> Tuple[int, Dict[str, int]]:
         """Move ArchCoins from wallet to bank. If amount is None, deposits entire wallet."""
         now = time.time()
