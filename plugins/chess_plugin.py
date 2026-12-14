@@ -2,11 +2,11 @@ from typing import Any, Dict
 
 import discord
 
-from chess.ranks import record_chess_result
 from chess.service import (
-    broadcast_game_state,
+    claim_draw_game,
     get_chess_manager,
     process_dm_move,
+    resign_game,
     send_board_to_player,
 )
 from helper import is_command_message
@@ -39,7 +39,7 @@ class ChessPlugin(BasePlugin):
                 return
             if not isinstance(message.channel, discord.DMChannel):
                 return
-            if is_command_message(message.content):
+            if is_command_message(bot, message):
                 return
 
             manager = get_chess_manager(bot)
@@ -49,19 +49,19 @@ class ChessPlugin(BasePlugin):
 
             lowered = message.content.strip().lower()
             if lowered in ("resign", "chess resign"):
-                winner_id = game.opponent_id(message.author.id)
-                manager.end_game(game)
-                record_chess_result(game.white_id, game.black_id, winner_id=winner_id)
-                await message.reply("You resigned the chess match.", mention_author=False)
-                await broadcast_game_state(
-                    bot,
-                    game,
-                    status_note=f"**<@{message.author.id}> resigned. <@{winner_id}> wins!**",
-                )
+                ok = await resign_game(bot, game, message.author.id)
+                if ok:
+                    await message.reply("You resigned the chess match.", mention_author=False)
                 return
 
             if lowered in ("board", "chess board"):
                 await send_board_to_player(bot, game, message.author.id)
+                return
+
+            if lowered in ("claim draw", "draw", "chess draw"):
+                ok, info = await claim_draw_game(bot, game, message.author.id)
+                if not ok:
+                    await message.reply(info, mention_author=False)
                 return
 
             ok, err = await process_dm_move(bot, game, message.author.id, message.content)

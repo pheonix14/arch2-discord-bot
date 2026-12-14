@@ -1,6 +1,9 @@
+import asyncio
 import os
 import random
 import sys
+import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -8,6 +11,7 @@ import discord
 
 from chess.board_render import render_board_png
 from chess.ranks import record_chess_result
+from chess.store import ChessStore
 from helper import build_embed
 
 
@@ -99,7 +103,13 @@ class ChessGame:
     finished: bool = False
     is_ai: bool = False
     ai_difficulty: str = "medium"
+    time_limit_seconds: Optional[int] = None
+    started_at: Optional[float] = None
+    ends_at: Optional[float] = None
     pending_from: dict[int, int] = field(default_factory=dict)
+    last_dm_messages: dict[int, tuple[int, int]] = field(default_factory=dict)
+    timer_task: Optional[asyncio.Task] = field(default=None, repr=False, compare=False)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     def is_player(self, user_id: int) -> bool:
         return user_id in (self.white_id, self.black_id)
@@ -122,29 +132,70 @@ class ChessGame:
         return None
 
 
+def player_label(game: ChessGame, user_id: int) -> str:
+    if user_id == 0 or (game.is_ai and user_id == game.black_id):
+        return "Archy AI"
+    return f"<@{user_id}>"
+
+
 class ChessManager:
-    def __init__(self) -> None:
+    def __init__(self, store: Optional[ChessStore] = None) -> None:
+        self.store = store
         self.active_games: dict[int, ChessGame] = {}
+        self.games_by_id: dict[str, ChessGame] = {}
+        self._restored = False
 
     def get_game(self, user_id: int) -> Optional[ChessGame]:
         return self.active_games.get(user_id)
+
+    def get_game_by_id(self, game_id: str) -> Optional[ChessGame]:
+        return self.games_by_id.get(game_id)
+
+    def _persist_game(self, game: ChessGame) -> None:
+        if self.store is None:
+            return
+        self.store.save_game(
+            game_id=game.game_id,
+            white_id=game.white_id,
+            black_id=game.black_id,
+            fen=game.board.fen(),
+            moves=game.moves,
+            guild_channel_id=game.guild_channel_id,
+            draw_offer_by=game.draw_offer_by,
+            is_ai=game.is_ai,
+            ai_difficulty=game.ai_difficulty,
+            time_limit_seconds=game.time_limit_seconds,
+            started_at=game.started_at,
+            ends_at=game.ends_at,
+            pending_from=game.pending_from,
+            last_dm_messages=game.last_dm_messages,
+            finished=game.finished,
+        )
 
     def create_game(
         self,
         player1_id: int,
         player2_id: int,
         guild_channel_id: Optional[int] = None,
+        time_limit_seconds: Optional[int] = None,
     ) -> ChessGame:
         players = [player1_id, player2_id]
         random.shuffle(players)
+        now = time.time() if time_limit_seconds else None
+        ends_at = (now + time_limit_seconds) if (now is not None and time_limit_seconds) else None
         game = ChessGame(
-            game_id=f"{players[0]}-{players[1]}",
+            game_id=uuid.uuid4().hex[:12],
             white_id=players[0],
             black_id=players[1],
             guild_channel_id=guild_channel_id,
+            time_limit_seconds=time_limit_seconds,
+            started_at=now,
+            ends_at=ends_at,
         )
         self.active_games[game.white_id] = game
         self.active_games[game.black_id] = game
+        self.games_by_id[game.game_id] = game
+        self._persist_game(game)
         return game
 
     def create_solo_game(
@@ -152,28 +203,53 @@ class ChessManager:
         player_id: int,
         difficulty: str = "medium",
         guild_channel_id: Optional[int] = None,
+        time_limit_seconds: Optional[int] = None,
     ) -> ChessGame:
+        now = time.time() if time_limit_seconds else None
+        ends_at = (now + time_limit_seconds) if (now is not None and time_limit_seconds) else None
         game = ChessGame(
-            game_id=f"{player_id}-AI",
+            game_id=uuid.uuid4().hex[:12],
             white_id=player_id,
             black_id=0,
             guild_channel_id=guild_channel_id,
             is_ai=True,
             ai_difficulty=difficulty.lower(),
+            time_limit_seconds=time_limit_seconds,
+            started_at=now,
+            ends_at=ends_at,
         )
         self.active_games[player_id] = game
+        self.games_by_id[game.game_id] = game
+        self._persist_game(game)
         return game
 
     def end_game(self, game: ChessGame) -> None:
         game.finished = True
+        if game.timer_task is not None and not game.timer_task.done():
+            current = None
+            try:
+                current = asyncio.current_task()
+            except RuntimeError:
+                current = None
+            if game.timer_task is not current:
+                game.timer_task.cancel()
         self.active_games.pop(game.white_id, None)
-        self.active_games.pop(game.black_id, None)
+        if game.black_id != 0:
+            self.active_games.pop(game.black_id, None)
+        self.games_by_id.pop(game.game_id, None)
+        if self.store is not None:
+            self.store.mark_finished(game.game_id)
 
 
 def get_chess_manager(bot: discord.Client) -> ChessManager:
     manager = getattr(bot, "_chess_manager", None)
     if manager is None:
-        manager = ChessManager()
+        engine = getattr(bot, "engine", None)
+        base_dir = getattr(engine, "base_dir", os.getcwd())
+        config = getattr(engine, "config", {})
+        rel_db = config.get("chess_db_path", "data/chess.db")
+        db_path = os.path.join(base_dir, rel_db)
+        manager = ChessManager(store=ChessStore(db_path))
         setattr(bot, "_chess_manager", manager)
     return manager
 
@@ -317,21 +393,74 @@ async def broadcast_game_state(
                 await channel.send(
                     embed=build_embed(
                         "Chess Match Finished",
-                        f"<@{game.white_id}> (White) vs <@{game.black_id}> (Black)\n{status_note or ''}",
+                        f"{player_label(game, game.white_id)} (White) vs {player_label(game, game.black_id)} (Black)\n{status_note or ''}",
                     )
                 )
             except Exception:
                 pass
 
 
-def _outcome_text(game: ChessGame) -> str:
-    outcome = game.board.outcome()
+def _outcome_text(game: ChessGame, claim_draw: bool = False) -> str:
+    outcome = game.board.outcome(claim_draw=claim_draw)
     if outcome is None:
         return "Game ended."
     if outcome.winner is None:
         return f"Draw by {outcome.termination.name.replace('_', ' ').title()}!"
     winner_id = game.white_id if outcome.winner == pychess.WHITE else game.black_id
-    return f"Checkmate! <@{winner_id}> wins!"
+    return f"Checkmate! {player_label(game, winner_id)} wins!"
+
+
+async def _finalize_locked(
+    bot: discord.Client,
+    game: ChessGame,
+    *,
+    winner_id: Optional[int] = None,
+    is_draw: bool = False,
+    status_note: str = "",
+) -> bool:
+    if game.finished:
+        return False
+    manager = get_chess_manager(bot)
+    manager.end_game(game)
+    if not game.is_ai:
+        record_chess_result(game.white_id, game.black_id, winner_id=winner_id, is_draw=is_draw)
+    await broadcast_game_state(bot, game, status_note=status_note)
+    return True
+
+
+async def resign_game(bot: discord.Client, game: ChessGame, user_id: int) -> bool:
+    async with game._lock:
+        if game.finished or not game.is_player(user_id):
+            return False
+        winner_id = game.opponent_id(user_id)
+        winner_text = player_label(game, winner_id)
+        return await _finalize_locked(
+            bot,
+            game,
+            winner_id=winner_id,
+            status_note=f"**<@{user_id}> resigned. {winner_text} wins!**",
+        )
+
+
+async def claim_draw_game(bot: discord.Client, game: ChessGame, user_id: int) -> tuple[bool, str]:
+    async with game._lock:
+        if game.finished:
+            return False, "This game is already finished."
+        if not game.is_player(user_id):
+            return False, "You are not part of this game."
+        if not game.board.can_claim_draw():
+            return False, "No draw can be claimed right now (requires threefold repetition or 50-move rule)."
+        if game.board.can_claim_threefold_repetition():
+            reason = "Threefold Repetition"
+        else:
+            reason = "Fifty-Move Rule"
+        await _finalize_locked(
+            bot,
+            game,
+            is_draw=True,
+            status_note=f"**<@{user_id}> claimed a draw ({reason}).**",
+        )
+        return True, reason
 
 
 async def process_dm_move(
@@ -340,22 +469,35 @@ async def process_dm_move(
     player_id: int,
     move_text: str,
 ) -> tuple[bool, Optional[str]]:
-    if game.finished:
-        return False, "This game is already finished."
-    if game.current_turn_id() != player_id:
-        return False, "It is not your turn yet."
+    async with game._lock:
+        if game.finished:
+            return False, "This game is already finished."
+        if game.current_turn_id() != player_id:
+            return False, "It is not your turn yet."
 
-    cleaned = move_text.strip().lower()
-    if len(cleaned) == 2 and cleaned in pychess.SQUARE_NAMES:
-        sq = pychess.SQUARE_NAMES.index(cleaned)
-        if player_id in game.pending_from:
-            from_sq = game.pending_from[player_id]
-            combined = f"{pychess.square_name(from_sq)}{cleaned}"
-            combined_move = parse_move(game.board, combined)
-            if combined_move is not None:
-                move_text = combined
+        cleaned = move_text.strip().lower()
+        if len(cleaned) == 2 and cleaned in pychess.SQUARE_NAMES:
+            sq = pychess.SQUARE_NAMES.index(cleaned)
+            if player_id in game.pending_from:
+                from_sq = game.pending_from[player_id]
+                combined = f"{pychess.square_name(from_sq)}{cleaned}"
+                combined_move = parse_move(game.board, combined)
+                if combined_move is not None:
+                    move_text = combined
+                elif any(m.from_square == sq for m in game.board.legal_moves):
+                    game.pending_from[player_id] = sq
+                    get_chess_manager(bot)._persist_game(game)
+                    await send_board_to_player(
+                        bot,
+                        game,
+                        player_id,
+                        status_note=f"Selected **{cleaned}** — now type destination square (e.g. `c4`) or click a button:",
+                        selected_from=sq,
+                    )
+                    return True, None
             elif any(m.from_square == sq for m in game.board.legal_moves):
                 game.pending_from[player_id] = sq
+                get_chess_manager(bot)._persist_game(game)
                 await send_board_to_player(
                     bot,
                     game,
@@ -364,67 +506,60 @@ async def process_dm_move(
                     selected_from=sq,
                 )
                 return True, None
-        elif any(m.from_square == sq for m in game.board.legal_moves):
-            game.pending_from[player_id] = sq
-            await send_board_to_player(
-                bot,
-                game,
-                player_id,
-                status_note=f"Selected **{cleaned}** — now type destination square (e.g. `c4`) or click a button:",
-                selected_from=sq,
+
+        move = parse_move(game.board, move_text)
+        if move is None:
+            return False, (
+                f"Invalid or illegal move: `{move_text}`. Try `e2 e4`, `c3` then `c4`, SAN (`e4`, `Nf3`), or UCI (`e2e4`)."
             )
+
+        game.pending_from.pop(player_id, None)
+        san = game.board.san(move)
+        game.board.push(move)
+        game.moves.append(san)
+        game.draw_offer_by = None
+
+        manager = get_chess_manager(bot)
+        note = f"Last move: `{san}`"
+        if game.board.is_game_over():
+            outcome = game.board.outcome()
+            winner_id = None
+            is_draw = outcome is None or outcome.winner is None
+            if not is_draw:
+                winner_id = game.white_id if outcome.winner == pychess.WHITE else game.black_id
+            note = f"Last move: `{san}`\n**{_outcome_text(game)}**"
+            await _finalize_locked(bot, game, winner_id=winner_id, is_draw=is_draw, status_note=note)
             return True, None
 
-    move = parse_move(game.board, move_text)
-    if move is None:
-        return False, (
-            f"Invalid or illegal move: `{move_text}`. Try `e2 e4`, `c3` then `c4`, SAN (`e4`, `Nf3`), or UCI (`e2e4`)."
-        )
+        if game.is_ai and game.current_turn_id() == 0:
+            from chess.ai import choose_best_move
 
-    game.pending_from.pop(player_id, None)
-    san = game.board.san(move)
-    game.board.push(move)
-    game.moves.append(san)
-    game.draw_offer_by = None
-
-    note = f"Last move: `{san}`"
-    if game.board.is_game_over():
-        manager = get_chess_manager(bot)
-        manager.end_game(game)
-        outcome = game.board.outcome()
-        if outcome is None or outcome.winner is None:
-            record_chess_result(game.white_id, game.black_id, is_draw=True)
-        else:
-            winner_id = game.white_id if outcome.winner == pychess.WHITE else game.black_id
-            record_chess_result(game.white_id, game.black_id, winner_id=winner_id)
-        note = f"Last move: `{san}`\n**{_outcome_text(game)}**"
-    elif game.is_ai and game.current_turn_id() == 0:
-        from chess.ai import choose_best_move
-
-        ai_move = choose_best_move(game.board, game.ai_difficulty)
-        if ai_move is not None:
-            ai_san = game.board.san(ai_move)
-            game.board.push(ai_move)
-            game.moves.append(ai_san)
-            if game.board.is_game_over():
-                manager = get_chess_manager(bot)
-                manager.end_game(game)
-                outcome = game.board.outcome()
-                if outcome is None or outcome.winner is None:
-                    record_chess_result(game.white_id, game.black_id, is_draw=True)
+            ai_move = choose_best_move(game.board, game.ai_difficulty)
+            if ai_move is not None:
+                ai_san = game.board.san(ai_move)
+                game.board.push(ai_move)
+                game.moves.append(ai_san)
+                if game.board.is_game_over():
+                    outcome = game.board.outcome()
+                    winner_id = None
+                    is_draw = outcome is None or outcome.winner is None
+                    if not is_draw:
+                        winner_id = game.white_id if outcome.winner == pychess.WHITE else game.black_id
+                    note = f"You played `{san}` • AI played `{ai_san}`\n**{_outcome_text(game)}**"
+                    await _finalize_locked(
+                        bot, game, winner_id=winner_id, is_draw=is_draw, status_note=note
+                    )
+                    return True, None
+                if game.board.is_check():
+                    note = f"You played `{san}` • AI played `{ai_san}` — **Check!**"
                 else:
-                    winner_id = game.white_id if outcome.winner == pychess.WHITE else game.black_id
-                    record_chess_result(game.white_id, game.black_id, winner_id=winner_id)
-                note = f"You played `{san}` • AI played `{ai_san}`\n**{_outcome_text(game)}**"
-            elif game.board.is_check():
-                note = f"You played `{san}` • AI played `{ai_san}` — **Check!**"
-            else:
-                note = f"You played `{san}` • AI played `{ai_san}`"
-    elif game.board.is_check():
-        note = f"Last move: `{san}` — **Check!**"
+                    note = f"You played `{san}` • AI played `{ai_san}`"
+        elif game.board.is_check():
+            note = f"Last move: `{san}` — **Check!**"
 
-    await broadcast_game_state(bot, game, status_note=note)
-    return True, None
+        manager._persist_game(game)
+        await broadcast_game_state(bot, game, status_note=note)
+        return True, None
 
 
 class DrawOfferView(discord.ui.View):
@@ -436,13 +571,17 @@ class DrawOfferView(discord.ui.View):
 
     @discord.ui.button(label="Accept Draw", style=discord.ButtonStyle.success)
     async def accept_draw(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if self.game.finished or self.game.draw_offer_by != self.offerer_id:
-            await interaction.response.send_message("This draw offer is no longer active.", ephemeral=True)
-            return
-        get_chess_manager(self.bot).end_game(self.game)
-        record_chess_result(self.game.white_id, self.game.black_id, is_draw=True)
-        await interaction.response.edit_message(content="Draw accepted!", view=None)
-        await broadcast_game_state(self.bot, self.game, status_note="**Game drawn by mutual agreement.**")
+        async with self.game._lock:
+            if self.game.finished or self.game.draw_offer_by != self.offerer_id:
+                await interaction.response.send_message("This draw offer is no longer active.", ephemeral=True)
+                return
+            await interaction.response.edit_message(content="Draw accepted!", view=None)
+            await _finalize_locked(
+                self.bot,
+                self.game,
+                is_draw=True,
+                status_note="**Game drawn by mutual agreement.**",
+            )
 
     @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
     async def decline_draw(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -625,10 +764,14 @@ class DMGameView(discord.ui.View):
         if self.game.finished:
             await interaction.response.send_message("Game is already over.", ephemeral=True)
             return
+        if self.game.is_ai:
+            await interaction.response.send_message("You cannot offer a draw to Archy AI.", ephemeral=True)
+            return
         if self.game.draw_offer_by == interaction.user.id:
             await interaction.response.send_message("You already offered a draw.", ephemeral=True)
             return
         self.game.draw_offer_by = interaction.user.id
+        get_chess_manager(self.bot)._persist_game(self.game)
         opp_id = self.game.opponent_id(interaction.user.id)
         opp = self.bot.get_user(opp_id) or await self.bot.fetch_user(opp_id)
         await opp.send(
@@ -642,15 +785,8 @@ class DMGameView(discord.ui.View):
         if self.game.finished:
             await interaction.response.send_message("Game is already over.", ephemeral=True)
             return
-        winner_id = self.game.opponent_id(interaction.user.id)
-        get_chess_manager(self.bot).end_game(self.game)
-        record_chess_result(self.game.white_id, self.game.black_id, winner_id=winner_id)
         await interaction.response.send_message("You resigned.", ephemeral=True)
-        await broadcast_game_state(
-            self.bot,
-            self.game,
-            status_note=f"**<@{interaction.user.id}> resigned. <@{winner_id}> wins!**",
-        )
+        await resign_game(self.bot, self.game, interaction.user.id)
 
 
 class ChallengeView(discord.ui.View):
