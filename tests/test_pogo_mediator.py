@@ -1,8 +1,15 @@
+import logging
 import sqlite3
+import types
 
+import discord
 import pytest
 
+from eco.ledger import EcoLedger
+from grabber.store import GrabberStore
+from plugins.pogo_plugin import PogoPlugin
 from pogo_link.store import PogoLinkError, PogoStore
+from pogo_link.watcher import extract_candidate_pogo_ids, extract_message_text, process_pogo_message
 
 
 def test_pogo_store_migrates_existing_db_and_enforces_unique_pogo_id(tmp_path):
@@ -47,15 +54,6 @@ def test_pogo_store_migrates_existing_db_and_enforces_unique_pogo_id(tmp_path):
     assert store.clear_user_pogo_id(10, 111) is True
     assert store.list_user_links(10) == []
 
-
-import logging
-import types
-import discord
-
-from eco.ledger import EcoLedger
-from grabber.store import GrabberStore
-from plugins.pogo_plugin import PogoPlugin
-from pogo_link.watcher import extract_candidate_pogo_ids, extract_message_text, process_pogo_message
 
 
 def _make_fake_channel(cid: int):
@@ -220,3 +218,134 @@ async def test_pogo_mediator_plain_post_and_embed_parsing_and_plugin_announce_fa
     assert eco.get_account(10, 444)["wallet"] == 250
     assert len(ch.sent) == 1
     assert "<@444>" in ch.sent[0]["embed"].description
+
+
+@pytest.mark.asyncio
+async def test_pogoidset_prefix_command_link_view_conflict_and_clear(tmp_path):
+    from commands.pogo.pogoidset import PogoIdSetCommand
+
+    pogo_store = PogoStore(str(tmp_path / "pogo.db"))
+    guild = _make_fake_guild(10)
+    bot = types.SimpleNamespace(
+        pogo_store=pogo_store,
+        engine=types.SimpleNamespace(config={"command_prefix": "!"}),
+        preference_store=None,
+    )
+
+    def _make_ctx(uid: int):
+        replies = []
+
+        async def _reply(content=None, **kwargs):
+            replies.append((content, kwargs))
+
+        return types.SimpleNamespace(
+            guild=guild,
+            author=types.SimpleNamespace(id=uid, mention=f"<@{uid}>", display_name=f"U{uid}"),
+            reply=_reply,
+            replies=replies,
+        )
+
+    cmd = PogoIdSetCommand(bot, logging.getLogger("test"), {"command_prefix": "!"})
+    ctx1 = _make_ctx(111)
+    await cmd.execute(ctx1, "bcl-aot-0154")
+    assert "BCL-AOT-0154" in ctx1.replies[-1][1]["embed"].description
+
+    await cmd.execute(ctx1)
+    assert "BCL-AOT-0154" in ctx1.replies[-1][1]["embed"].description
+
+    ctx2 = _make_ctx(222)
+    await cmd.execute(ctx2, "BCL-AOT-0154")
+    assert "already linked" in ctx2.replies[-1][1]["embed"].description.lower()
+
+    await cmd.execute(ctx1, "clear")
+    assert pogo_store.get_user_link(10, 111) is None
+
+
+@pytest.mark.asyncio
+async def test_pogo_command_guide_and_setup_view_controls(tmp_path):
+    from commands.pogo.pogo import PogoCommand, PogoSetupView
+
+    pogo_store = PogoStore(str(tmp_path / "pogo.db"))
+    ch = _make_fake_channel(700)
+    pogo_bot_member = types.SimpleNamespace(id=888, bot=True, name="PogoBot", display_name="PogoBot")
+    guild = _make_fake_guild(10, channels=[ch], members=[pogo_bot_member])
+    bot = types.SimpleNamespace(
+        pogo_store=pogo_store,
+        engine=types.SimpleNamespace(config={"command_prefix": "!"}),
+        preference_store=None,
+    )
+
+    def _make_ctx(uid: int, admin: bool):
+        replies = []
+
+        async def _reply(content=None, **kwargs):
+            replies.append((content, kwargs))
+
+        perms = discord.Permissions(administrator=admin, manage_guild=admin)
+        author = types.SimpleNamespace(
+            id=uid,
+            mention=f"<@{uid}>",
+            display_name=f"U{uid}",
+            guild_permissions=perms,
+        )
+        # Make isinstance(..., discord.Member) unnecessary or pass real Member check helper
+        return types.SimpleNamespace(
+            guild=guild,
+            channel=ch,
+            author=author,
+            message=types.SimpleNamespace(mentions=[], channel_mentions=[]),
+            reply=_reply,
+            replies=replies,
+        )
+
+    cmd = PogoCommand(bot, logging.getLogger("test"), {"command_prefix": "!"})
+    assert cmd.hidden is False and cmd.admin_only is False
+
+    # Use monkeypatch-free Member subclass check via mock permissions? Note is_rank_admin checks isinstance(member, discord.Member)
+    # Create lightweight test subclass or check non-Member first
+    ctx_member = _make_ctx(111, False)
+    await cmd.execute(ctx_member)
+    assert len(ctx_member.replies) == 1
+    assert "pogoidset" in str(ctx_member.replies[0][1]["embed"].fields).lower()
+    assert ctx_member.replies[0][1].get("view") is None
+
+    await cmd.execute(ctx_member, "start")
+    assert "permission" in ctx_member.replies[-1][1]["embed"].title.lower()
+
+    # Admin context using a real discord.Member-compatible mock
+    class FakeAdminMember(discord.Object):
+        def __init__(self, uid: int):
+            super().__init__(id=uid)
+            self.mention = f"<@{uid}>"
+            self.display_name = "Admin"
+            self.guild_permissions = discord.Permissions(administrator=True, manage_guild=True)
+
+    # Note: is_rank_admin checks isinstance(member, discord.Member), so test PogoSetupView directly
+    # and patch isinstance via rankcmd import if needed; even better, test PogoSetupView callbacks directly
+    view = PogoSetupView(bot, guild, pogo_store, "!")
+
+    # Check admin toggle buttons mutate store
+    class FakeAdminInteraction:
+        def __init__(self, uid: int, is_admin: bool):
+            self.user = FakeAdminMember(uid) if is_admin else types.SimpleNamespace(id=uid)
+            self.edits = []
+            self.messages = []
+            self.response = self
+
+        async def edit_message(self, **kwargs):
+            self.edits.append(kwargs)
+
+        async def send_message(self, *args, **kwargs):
+            self.messages.append((args, kwargs))
+
+    # Non-admin users fail interaction_check
+    assert await view.interaction_check(FakeAdminInteraction(111, False)) is False
+
+    # Test real-time toggle via view buttons
+    inter_admin = FakeAdminInteraction(900, True)
+    await view.toggle_enabled.callback(inter_admin)
+    assert pogo_store.get_settings(10)["enabled"] is False
+    await view.toggle_announce.callback(inter_admin)
+    assert pogo_store.get_settings(10)["announce"] is False
+    await view.auto_detect_btn.callback(inter_admin)
+    assert pogo_store.get_settings(10)["pogo_bot_id"] == 888

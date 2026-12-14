@@ -8,7 +8,7 @@ from discord.ext import commands
 
 from grabber.store import GrabberStore
 from helper import build_embed
-from pogo_link.store import PogoStore
+from pogo_link.store import PogoLinkError, PogoStore
 
 POGO_PROJECT_RE = re.compile(
     r"Great going,\s*(.+?)!\s*That'?s project #(\d+)\b",
@@ -425,5 +425,60 @@ def build_pogo_guide_embed(
         description=(
             f"Archy bridges **PogoBot's Pogo IDs** (`BCL-...`) to **Discord UIDs** in {guild.name}."
         ),
+        fields=fields,
+    )
+
+
+def handle_pogoidset(
+    store: PogoStore,
+    guild: discord.Guild,
+    user: discord.abc.User,
+    prefix: str,
+    raw_id: Optional[str] = None,
+    raw_name: Optional[str] = None,
+    *,
+    clear: bool = False,
+) -> discord.Embed:
+    """Handle linking, viewing, or clearing a user's Pogo Member ID."""
+    if clear or (raw_id and raw_id.strip().lower() in ("clear", "unlink", "remove")):
+        removed = store.clear_user_pogo_id(guild.id, user.id)
+        if removed:
+            return build_embed(
+                "Pogo ID Unlinked",
+                f"{user.mention}, your Pogo ID link in {guild.name} has been removed.",
+            )
+        return build_embed(
+            "No Pogo ID Linked",
+            f"You do not have a linked Pogo ID yet. Use `{prefix}pogoidset <your_pogo_id>` to link one.",
+        )
+
+    if not raw_id or not raw_id.strip():
+        link = store.get_user_link(guild.id, user.id)
+        if link is None:
+            return build_embed(
+                "Pogo ID Not Linked",
+                (
+                    f"You haven't linked your Pogo ID yet.\n"
+                    f"Run `{prefix}pogoidset <your_pogo_id>` (for example `{prefix}pogoidset BCL-AOT-0154`)."
+                ),
+            )
+        name_line = f"\n**Pogo Name:** {link['pogo_name']}" if link.get("pogo_name") else ""
+        return build_embed(
+            "Your Linked Pogo ID",
+            f"{user.mention} is linked to `{link['pogo_id']}`{name_line}.\n"
+            f"Run `{prefix}pogoidset <new_id>` to update or `{prefix}pogoidset clear` to unlink.",
+        )
+
+    try:
+        link = store.set_user_pogo_id(guild.id, user.id, raw_id, pogo_name=raw_name)
+    except PogoLinkError as exc:
+        return build_embed("Could Not Link Pogo ID", str(exc))
+
+    fields = [("Pogo ID", f"`{link['pogo_id']}`", True)]
+    if link.get("pogo_name"):
+        fields.append(("Pogo Name", link["pogo_name"], True))
+    return build_embed(
+        "Pogo ID Linked!",
+        f"{user.mention} is now mediated to Pogo ID `{link['pogo_id']}` in {guild.name}.",
         fields=fields,
     )
