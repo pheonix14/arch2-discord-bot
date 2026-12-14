@@ -9,3 +9,5 @@ logs/
 *.sqlite
 *.log
 .DS_Store
+.worktrees/
+.godmode/
