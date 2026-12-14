@@ -70,6 +70,48 @@ def parse_time_limit(raw: Optional[str]) -> Optional[int]:
     return minutes * 60
 
 
+def parse_solo_args(args: tuple) -> tuple[str, Optional[int]]:
+    """Parse optional difficulty and time limit tokens for `!chess solo`."""
+    difficulty = "medium"
+    time_limit_seconds: Optional[int] = None
+    for raw in args:
+        token = str(raw).strip().lower()
+        if not token:
+            continue
+        if token in ("easy", "medium", "hard"):
+            difficulty = token
+        else:
+            time_limit_seconds = parse_time_limit(token)
+    return difficulty, time_limit_seconds
+
+
+def extract_challenge_time_limit(args: tuple) -> Optional[int]:
+    """Extract an optional time limit token from prefix challenge/cb args (skipping mentions/keywords)."""
+    for raw in args:
+        token = str(raw).strip()
+        lowered = token.lower()
+        if not token or lowered in ("challenge", "play") or token.startswith("<@"):
+            continue
+        return parse_time_limit(token)
+    return None
+
+
+def build_challenge_embed(
+    challenger_id: int,
+    opponent_id: int,
+    time_limit_seconds: Optional[int] = None,
+) -> discord.Embed:
+    """Build the chess challenge prompt embed showing the selected match time limit."""
+    timer_text = format_time_limit(time_limit_seconds)
+    return build_embed(
+        "Chess Challenge",
+        (
+            f"<@{opponent_id}>, <@{challenger_id}> challenges you to a real-time DM chess match!\n"
+            f"**Time Limit:** {timer_text}"
+        ),
+    )
+
+
 def format_time_limit(seconds: Optional[int]) -> str:
     """Format a time limit duration in seconds into human-readable text."""
     if not seconds:
@@ -1264,14 +1306,53 @@ class ChallengeView(discord.ui.View):
         challenger_id: int,
         opponent_id: int,
         guild_channel_id: Optional[int] = None,
+        time_limit_seconds: Optional[int] = None,
     ) -> None:
         super().__init__(timeout=120)
         self.bot = bot
         self.challenger_id = challenger_id
         self.opponent_id = opponent_id
         self.guild_channel_id = guild_channel_id
+        self.time_limit_seconds = time_limit_seconds
+        self._add_time_select()
 
-    @discord.ui.button(label="Accept", style=discord.ButtonStyle.success)
+    def _add_time_select(self) -> None:
+        current_val = "none" if not self.time_limit_seconds else f"{self.time_limit_seconds // 60}m"
+        options = [
+            discord.SelectOption(label=label, value=val, default=(val == current_val))
+            for label, val in TIME_LIMIT_PRESETS
+        ]
+        select = discord.ui.Select(
+            placeholder=f"Time Limit: {format_time_limit(self.time_limit_seconds)}",
+            options=options,
+            row=1,
+        )
+
+        async def on_time_change(interaction: discord.Interaction) -> None:
+            if interaction.user.id not in (self.challenger_id, self.opponent_id):
+                await interaction.response.send_message(
+                    "Only the challenger or opponent can adjust the time limit.",
+                    ephemeral=True,
+                )
+                return
+            chosen = select.values[0]
+            self.time_limit_seconds = parse_time_limit(chosen)
+            for opt in select.options:
+                opt.default = opt.value == chosen
+            select.placeholder = f"Time Limit: {format_time_limit(self.time_limit_seconds)}"
+            await interaction.response.edit_message(
+                embed=build_challenge_embed(
+                    self.challenger_id,
+                    self.opponent_id,
+                    self.time_limit_seconds,
+                ),
+                view=self,
+            )
+
+        select.callback = on_time_change
+        self.add_item(select)
+
+    @discord.ui.button(label="Accept", style=discord.ButtonStyle.success, row=0)
     async def accept(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if interaction.user.id != self.opponent_id:
             await interaction.response.send_message("Only the challenged player can accept.", ephemeral=True)
@@ -1285,17 +1366,30 @@ class ChallengeView(discord.ui.View):
             )
             return
 
-        game = manager.create_game(self.challenger_id, self.opponent_id, self.guild_channel_id)
+        game = manager.create_game(
+            self.challenger_id,
+            self.opponent_id,
+            self.guild_channel_id,
+            time_limit_seconds=self.time_limit_seconds,
+        )
+        start_match_timer(self.bot, game)
+        timer_line = (
+            f"\n**Time Limit:** {format_time_limit(game.time_limit_seconds)} "
+            f"(<t:{int(game.ends_at)}:R>)"
+            if game.ends_at is not None
+            else ""
+        )
         await interaction.response.edit_message(
             embed=build_embed(
                 "Chess Match Started!",
-                f"<@{game.white_id}> (White) vs <@{game.black_id}> (Black)\nCheck your DMs to play in real time!",
+                f"<@{game.white_id}> (White) vs <@{game.black_id}> (Black){timer_line}\n"
+                "Check your DMs to play in real time! Live board updates will post here.",
             ),
             view=None,
         )
         await broadcast_game_state(self.bot, game, status_note="Match started! White moves first.")
 
-    @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger, row=0)
     async def decline(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if interaction.user.id not in (self.opponent_id, self.challenger_id):
             await interaction.response.send_message("You are not part of this challenge.", ephemeral=True)

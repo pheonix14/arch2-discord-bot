@@ -1,17 +1,27 @@
+from typing import Optional
+
 import discord
 from discord import app_commands
 
 from chess.games_filter import is_channel_allowed
-from chess.ranks import get_weekly_leaderboard, record_chess_result
+from chess.ranks import get_weekly_leaderboard
 from chess.service import (
+    TIME_LIMIT_PRESETS,
     ChallengeView,
     broadcast_game_state,
+    build_challenge_embed,
+    format_time_limit,
     get_chess_manager,
+    parse_time_limit,
     process_dm_move,
+    resign_game,
     send_board_to_player,
+    start_match_timer,
 )
 from helper import build_embed
 from slash import BaseSlashCommand
+
+TIME_CHOICES = [app_commands.Choice(name=label, value=val) for label, val in TIME_LIMIT_PRESETS]
 
 
 class ChessSlashGroup(BaseSlashCommand):
@@ -24,8 +34,13 @@ class ChessSlashGroup(BaseSlashCommand):
         group = app_commands.Group(name=self.name, description=self.description)
 
         @group.command(name="challenge", description="Challenge another player to a real-time DM chess match.")
-        @app_commands.describe(opponent="The player you want to challenge")
-        async def challenge_sub(interaction: discord.Interaction, opponent: discord.Member) -> None:
+        @app_commands.describe(opponent="The player you want to challenge", time_limit="Optional match time limit")
+        @app_commands.choices(time_limit=TIME_CHOICES)
+        async def challenge_sub(
+            interaction: discord.Interaction,
+            opponent: discord.Member,
+            time_limit: Optional[str] = None,
+        ) -> None:
             if not is_channel_allowed(interaction.guild_id, "chess", interaction.channel_id):
                 await interaction.response.send_message(
                     embed=build_embed("Channel Restricted", "Chess commands are not enabled in this channel."),
@@ -47,17 +62,16 @@ class ChessSlashGroup(BaseSlashCommand):
                 )
                 return
 
+            time_limit_seconds = parse_time_limit(time_limit)
             view = ChallengeView(
                 bot=bot,
                 challenger_id=interaction.user.id,
                 opponent_id=opponent.id,
                 guild_channel_id=interaction.channel_id,
+                time_limit_seconds=time_limit_seconds,
             )
             await interaction.response.send_message(
-                embed=build_embed(
-                    "Chess Challenge",
-                    f"{opponent.mention}, {interaction.user.mention} challenges you to a real-time DM chess match!",
-                ),
+                embed=build_challenge_embed(interaction.user.id, opponent.id, time_limit_seconds),
                 view=view,
             )
 
@@ -98,15 +112,8 @@ class ChessSlashGroup(BaseSlashCommand):
                 await interaction.response.send_message("You are not in an active chess game.", ephemeral=True)
                 return
 
-            winner_id = game.opponent_id(interaction.user.id)
-            manager.end_game(game)
-            record_chess_result(game.white_id, game.black_id, winner_id=winner_id)
             await interaction.response.send_message("You resigned the match.", ephemeral=True)
-            await broadcast_game_state(
-                bot,
-                game,
-                status_note=f"**<@{interaction.user.id}> resigned. <@{winner_id}> wins!**",
-            )
+            await resign_game(bot, game, interaction.user.id)
 
         @group.command(name="rank", description="Show the weekly chess leaderboard.")
         async def rank_sub(interaction: discord.Interaction) -> None:
@@ -125,15 +132,20 @@ class ChessSlashGroup(BaseSlashCommand):
             )
 
         @group.command(name="solo", description="Play real-time chess against the bot AI in your DMs.")
-        @app_commands.describe(difficulty="AI difficulty (easy, medium, hard)")
+        @app_commands.describe(difficulty="AI difficulty (easy, medium, hard)", time_limit="Optional match time limit")
         @app_commands.choices(
             difficulty=[
                 app_commands.Choice(name="Easy", value="easy"),
                 app_commands.Choice(name="Medium", value="medium"),
                 app_commands.Choice(name="Hard", value="hard"),
-            ]
+            ],
+            time_limit=TIME_CHOICES,
         )
-        async def solo_sub(interaction: discord.Interaction, difficulty: str = "medium") -> None:
+        async def solo_sub(
+            interaction: discord.Interaction,
+            difficulty: str = "medium",
+            time_limit: Optional[str] = None,
+        ) -> None:
             if not is_channel_allowed(interaction.guild_id, "chess", interaction.channel_id):
                 await interaction.response.send_message(
                     embed=build_embed("Channel Restricted", "Chess commands are not enabled in this channel."),
@@ -148,15 +160,23 @@ class ChessSlashGroup(BaseSlashCommand):
                 )
                 return
 
+            time_limit_seconds = parse_time_limit(time_limit)
             game = manager.create_solo_game(
                 interaction.user.id,
                 difficulty=difficulty,
                 guild_channel_id=interaction.channel_id,
+                time_limit_seconds=time_limit_seconds,
+            )
+            start_match_timer(bot, game)
+            timer_line = (
+                f"\n**Time Limit:** {format_time_limit(time_limit_seconds)} (<t:{int(game.ends_at)}:R>)"
+                if game.ends_at is not None
+                else ""
             )
             await interaction.response.send_message(
                 embed=build_embed(
                     "Solo Chess Started!",
-                    f"Playing against **Archy AI ({difficulty.title()})**.\nCheck your DMs to play in real time!",
+                    f"Playing against **Archy AI ({difficulty.title()})**.{timer_line}\nCheck your DMs to play in real time!",
                 )
             )
             await broadcast_game_state(bot, game, status_note=f"Solo match vs Archy AI ({difficulty.title()})! You are White.")

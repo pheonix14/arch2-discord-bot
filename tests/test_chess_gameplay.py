@@ -307,3 +307,60 @@ async def test_closed_dm_and_uncached_channel_resilience(tmp_path, monkeypatch):
 
 async def _async_return(val):
     return val
+
+
+@pytest.mark.asyncio
+async def test_challenge_view_time_selector_and_accept_starts_timer(tmp_path):
+    bot = FakeBot(str(tmp_path / "chess.db"))
+    view = s.ChallengeView(bot, challenger_id=1, opponent_id=2, guild_channel_id=500)
+    selects = [c for c in view.children if isinstance(c, discord.ui.Select)]
+    assert len(selects) == 1
+    assert [opt.value for opt in selects[0].options] == ["none", "3m", "5m", "10m", "15m", "30m"]
+
+    edited = []
+
+    class FakeInteraction:
+        def __init__(self, uid: int):
+            self.user = types.SimpleNamespace(id=uid)
+            self.response = self
+
+        async def edit_message(self, **kwargs):
+            edited.append(kwargs)
+
+        async def send_message(self, *a, **kw):
+            edited.append({"msg": a, **kw})
+
+    selects[0]._values = ["5m"]
+    await selects[0].callback(FakeInteraction(1))
+    assert view.time_limit_seconds == 300
+    assert "5 min" in edited[-1]["embed"].description
+
+    await view.accept.callback(FakeInteraction(2))
+    mgr = s.get_chess_manager(bot)
+    game = mgr.get_game(1)
+    assert game is not None
+    assert game.time_limit_seconds == 300
+    assert game.ends_at is not None and game.timer_task is not None
+    mgr.end_game(game)
+
+
+def test_reloader_classifies_and_purges_chess_module(tmp_path):
+    import sys
+    from reloader import FEATURE_PACKAGES, _HotReloadHandler, purge_feature_modules
+
+    assert "chess" in FEATURE_PACKAGES
+    fake_engine = types.SimpleNamespace(base_dir=str(tmp_path))
+    handler = _HotReloadHandler(fake_engine)
+    assert handler._classify_path(str(tmp_path / "chess" / "service.py")) == "modules"
+
+    sys.modules["chess.dummy_mod"] = types.ModuleType("chess.dummy_mod")
+    purge_feature_modules()
+    assert "chess.dummy_mod" not in sys.modules
+
+
+def test_parse_solo_and_challenge_args():
+    assert s.parse_solo_args(("5m",)) == ("medium", 300)
+    assert s.parse_solo_args(("hard", "10m")) == ("hard", 600)
+    assert s.parse_solo_args(("easy",)) == ("easy", None)
+    with pytest.raises(ValueError):
+        s.parse_solo_args(("hard", "notatime"))
