@@ -10,9 +10,12 @@
   - Upgraded `!pogo` / `/pogo` to provide a real-time setup guide for members and an interactive admin setup view (`enabled`, `announce`, `reward`, `pogo_bot_id`, `#channel`, auto-detect).
   - Added `!pogoidset <pogo_id>` / `/pogoidset` so users link Pogo Member IDs (e.g. `BCL-AOT-0154`, `BCL-ADTU-0009`) to their Discord UID.
   - Mediated PogoBot congratulations across replied-to messages, embeds, Pogo Member IDs, and learned Pogo names without mis-crediting third-party posters when an unlinked ID is present.
-- **Shop Secrets & John the Ripper (`800 AC`, `!rip @user`)**:
-  - Revealed `secret_1` of 3 shop secrets as **John the Ripper** (`800 AC`) with a custom card icon (`assets/john_the_ripper.png`) and dedicated `shop/john_the_ripper.py` module.
-  - Added `!rip @username` and `/rip @username` enabling owners to attempt stealing **5%–10%** of a target's wallet AC at a **40%** success rate (`300s` cooldown).
+- **Shop Secrets, Tools (`!tools`), John the Ripper (`800 AC`) & Wireshark (`1300 AC`)**:
+  - Revealed `secret_1` of 3 shop secrets as **John the Ripper** (`800 AC`, `assets/john_the_ripper.png`) and added dedicated `shop/john_the_ripper.py`, `!rip @username`, and `/rip @username` (**5%–10%** wallet AC steal at **40%** success, `300s` cooldown).
+  - Added **Wireshark** (`1300 AC`, `assets/wireshark.png`) in the new Shop **Tools** tab (`shop tools`), with `shop/wireshark.py`, `!wireshark`, and `/wireshark` to scan up to **10** recently active users with **> 0 AC** (Wallet + Total AC, `60m` cooldown).
+  - Added `!tools` / `/tools` directory listing both **John the Ripper** & **Wireshark**, categorized under **Tools** in `!help`.
+- **Fun & Games Directory (`!games list` / `/games list`)**:
+  - Upgraded `!games` / `!games list` and `/games list` to display a complete directory of playable fun & games commands (`flip`, `grab`, `chess`, `cb`, `quiz`, `work`, `daily`, `shop`, `tools`, `rip`, `wireshark`) alongside channel filter settings.
 
 ## Previous V2.4 Highlights
 - **Shortcut Command `cb @user`**:

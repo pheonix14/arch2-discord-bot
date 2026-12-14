@@ -91,7 +91,7 @@ def get_latency_ms(bot: commands.Bot) -> Optional[int]:
 def build_embed(
     title: str,
     description: str = "",
-    color: int = 0x2B2D31,
+    color: int | discord.Color = 0x2B2D31,
     fields: Optional[List[Tuple[str, str, bool]]] = None,
     footer: Optional[str] = None,
 ) -> discord.Embed:
@@ -556,7 +556,7 @@ def build_help_pages(
         buckets.setdefault(cat, {"prefix": [], "slash": []})
         buckets[cat]["slash"].append(f"`/{cmd.name}` - {cmd.description}")
 
-    order = ["Core", "Economy", "Shop", "Profile", "Rank", "Grabber", "Quiz"]
+    order = ["Core", "Economy", "Shop", "Tools", "Games", "Chess", "Profile", "Rank", "Grabber", "Quiz", "Pogo Link"]
     ordered_cats = [c for c in order if c in buckets] + [
         c for c in sorted(buckets.keys()) if c not in order
     ]

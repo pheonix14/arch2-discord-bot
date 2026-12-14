@@ -11,7 +11,7 @@ from slash import BaseSlashCommand
 class RipSlashCommand(BaseSlashCommand):
     name = "rip"
     description = "Use John the Ripper to steal 5-10% of a member's wallet AC (40% success)."
-    category = "Shop"
+    category = "Tools"
 
     def build_command(self) -> app_commands.Command:
         bot = self.bot

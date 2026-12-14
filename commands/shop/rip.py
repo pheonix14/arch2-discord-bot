@@ -14,7 +14,7 @@ class RipCommand(BasePrefixCommand):
     description = "Use John the Ripper to steal 5-10% of a member's wallet AC (40% success)."
     usage = "rip @user"
     aliases = ["jtr", "ripper"]
-    category = "Shop"
+    category = "Tools"
     allow_dm = True
 
     async def execute(self, ctx: commands.Context, *args: Any) -> None:

@@ -1,6 +1,8 @@
 import json
 import os
-from typing import Dict, List
+from typing import Any, Dict, List
+
+from helper import build_embed
 
 AVAILABLE_GAMES = ["chess", "quiz", "all"]
 FILTER_FILE = os.path.join(os.path.dirname(__file__), "..", "storage", "games_filter.json")
@@ -65,3 +67,60 @@ def is_channel_allowed(guild_id: int | None, game_name: str, channel_id: int | N
         return True
     allowed = set(game_channels) | set(all_channels)
     return channel_id in allowed
+
+
+def build_games_list_embed(guild_id: int | None, prefix: str = "!") -> Any:
+    """Build the full Fun & Games command directory plus server channel filters."""
+    fields = [
+        (
+            "Board & Strategy Games",
+            (
+                f"• `{prefix}chess @user [time]` / `{prefix}cb @user [time]` — Challenge someone to DM chess\n"
+                f"• `{prefix}chess solo [easy|medium|hard] [time]` — Play Chess vs AI\n"
+                f"• `{prefix}chess rank` — Weekly chess leaderboard\n"
+                f"• `{prefix}quiz answer <guess>` — Answer server quizzes for **300–500 AC**"
+            ),
+            False,
+        ),
+        (
+            "Economy Minigames & Drops",
+            (
+                f"• `{prefix}flip <heads|tails>` (`cf`, `coinflip`) — Flip a coin for **200–600 AC**\n"
+                f"• `{prefix}grab [code]` (`g`) — Claim chat money drops or check your wallet\n"
+                f"• `{prefix}work` / `{prefix}daily` — Earn ArchCoins on cooldown\n"
+                f"• `{prefix}pay @user <amount>` / `{prefix}balance` / `{prefix}rich` — Send AC & view top balances"
+            ),
+            False,
+        ),
+        (
+            "Shop & Special Tools",
+            (
+                f"• `{prefix}shop` / `{prefix}tools` / `{prefix}inventory` — Browse cosmetics & unlockable tools\n"
+                f"• `{prefix}rip @user` (`jtr`) — *John the Ripper* (`800 AC`): 40% chance to steal 5–10% wallet AC\n"
+                f"• `{prefix}wireshark` (`ws`) — *Wireshark* (`1300 AC`): Scan 10 active users' Wallet + Total AC"
+            ),
+            False,
+        ),
+    ]
+
+    filter_lines: List[str] = []
+    if guild_id is not None:
+        filters = get_guild_filters(guild_id)
+        if filters:
+            for game_name, ch_ids in filters.items():
+                ch_mentions = ", ".join(f"<#{cid}>" for cid in ch_ids)
+                filter_lines.append(f"• `{game_name}`: {ch_mentions}")
+        else:
+            filter_lines.append("All channels allowed (no channel filter set).")
+    else:
+        filter_lines.append("Run in a server to view channel filters.")
+    filter_lines.append(
+        f"Admins: `{prefix}games filter <{'|'.join(AVAILABLE_GAMES)}> [#channel]`"
+    )
+    fields.append(("Channel Filters", "\n".join(filter_lines), False))
+
+    return build_embed(
+        title="Fun & Games Commands",
+        description="This is a list of all the fun and games commands you can use and run:",
+        fields=fields,
+    )
