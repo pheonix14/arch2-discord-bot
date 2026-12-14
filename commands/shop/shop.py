@@ -9,7 +9,7 @@ from shop.view import ShopView
 class ShopCommand(BasePrefixCommand):
     name = "shop"
     description = "Browse and buy fonts, backgrounds, and items with interactive buttons."
-    usage = "shop [all | font | background | secret]"
+    usage = "shop [all | font | background | tools | secret]"
     aliases = ["store"]
     category = "Shop"
 
@@ -26,6 +26,8 @@ class ShopCommand(BasePrefixCommand):
                 category = "font"
             elif arg in ("bg", "background", "backgrounds"):
                 category = "background"
+            elif arg in ("tool", "tools"):
+                category = "tools"
             elif arg in ("secret", "secrets"):
                 category = "secret"
 

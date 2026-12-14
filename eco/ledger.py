@@ -484,3 +484,32 @@ class EcoLedger:
             (int(r["user_id"]), int(r["total"]), int(r["wallet"]), int(r["bank"]))
             for r in rows
         ]
+
+    def get_active_balances(
+        self,
+        guild_id: int,
+        limit: int = 10,
+        min_total: int = 1,
+    ) -> List[Tuple[int, int, int, int, float]]:
+        """Return [(user_id, total, wallet, bank, updated_at)] ordered by recent activity."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT user_id, wallet, bank, (wallet + bank) AS total, updated_at
+                FROM eco_accounts
+                WHERE guild_id = ? AND (wallet + bank) >= ?
+                ORDER BY updated_at DESC, rowid DESC, total DESC
+                LIMIT ?
+                """,
+                (guild_id, int(min_total), int(limit)),
+            ).fetchall()
+        return [
+            (
+                int(r["user_id"]),
+                int(r["total"]),
+                int(r["wallet"]),
+                int(r["bank"]),
+                float(r["updated_at"]),
+            )
+            for r in rows
+        ]

@@ -20,7 +20,7 @@ class ShopSlashCommand(BaseSlashCommand):
         @app_commands.describe(category="Optional starting category filter")
         async def shop_callback(
             interaction: discord.Interaction,
-            category: Optional[Literal["all", "font", "background", "secret"]] = "all",
+            category: Optional[Literal["all", "font", "background", "tools", "secret"]] = "all",
         ) -> None:
             if interaction.guild is None:
                 await interaction.response.send_message(
