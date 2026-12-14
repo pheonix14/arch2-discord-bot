@@ -33,7 +33,11 @@ class QuizStore:
                     reward_amount INTEGER NOT NULL,
                     active INTEGER NOT NULL DEFAULT 1,
                     winner_id INTEGER,
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    message_id INTEGER,
+                    reaction_only INTEGER NOT NULL DEFAULT 0,
+                    max_winners INTEGER DEFAULT 1,
+                    winner_count INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS quiz_attempts (
@@ -44,6 +48,27 @@ class QuizStore:
                 );
                 """
             )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(quizzes)").fetchall()
+            }
+            if "message_id" not in cols:
+                conn.execute("ALTER TABLE quizzes ADD COLUMN message_id INTEGER")
+            if "reaction_only" not in cols:
+                conn.execute(
+                    "ALTER TABLE quizzes ADD COLUMN reaction_only INTEGER NOT NULL DEFAULT 0"
+                )
+            if "max_winners" not in cols:
+                conn.execute(
+                    "ALTER TABLE quizzes ADD COLUMN max_winners INTEGER DEFAULT 1"
+                )
+            if "winner_count" not in cols:
+                conn.execute(
+                    "ALTER TABLE quizzes ADD COLUMN winner_count INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_quizzes_message_active ON quizzes(message_id, active)"
+            )
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -51,6 +76,11 @@ class QuizStore:
             options = json.loads(row["options_json"])
         except Exception:
             options = []
+        keys = set(row.keys())
+        message_id = row["message_id"] if "message_id" in keys else None
+        reaction_only = row["reaction_only"] if "reaction_only" in keys else 0
+        max_winners = row["max_winners"] if "max_winners" in keys else 1
+        winner_count = row["winner_count"] if "winner_count" in keys else 0
         return {
             "quiz_id": int(row["quiz_id"]),
             "guild_id": int(row["guild_id"]),
@@ -63,6 +93,10 @@ class QuizStore:
             "active": bool(row["active"]),
             "winner_id": int(row["winner_id"]) if row["winner_id"] is not None else None,
             "created_at": float(row["created_at"]),
+            "message_id": int(message_id) if message_id is not None else None,
+            "reaction_only": bool(reaction_only),
+            "max_winners": int(max_winners) if max_winners is not None else None,
+            "winner_count": int(winner_count),
         }
 
     def create_quiz(
@@ -74,7 +108,13 @@ class QuizStore:
         options: List[str],
         correct_answer: str,
         reward_amount: int,
+        reaction_only: bool = False,
+        max_winners: Optional[int] = 1,
+        message_id: Optional[int] = None,
     ) -> Dict[str, Any]:
+        if max_winners is not None and max_winners < 1:
+            raise ValueError("max_winners must be >= 1 or None.")
+
         now = time.time()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -86,8 +126,9 @@ class QuizStore:
                 cursor = conn.execute(
                     """
                     INSERT INTO quizzes
-                        (guild_id, channel_id, creator_id, question, options_json, correct_answer, reward_amount, active, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                        (guild_id, channel_id, creator_id, question, options_json, correct_answer,
+                         reward_amount, active, created_at, message_id, reaction_only, max_winners, winner_count)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0)
                     """,
                     (
                         guild_id,
@@ -98,6 +139,9 @@ class QuizStore:
                         correct_answer,
                         reward_amount,
                         now,
+                        message_id,
+                        1 if reaction_only else 0,
+                        max_winners,
                     ),
                 )
                 quiz_id = cursor.lastrowid
@@ -109,6 +153,14 @@ class QuizStore:
                 conn.execute("ROLLBACK")
                 raise
         return self._row_to_dict(row)
+
+    def set_quiz_message_id(self, quiz_id: int, message_id: int) -> None:
+        """Bind the Discord message ID to an existing quiz record."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE quizzes SET message_id = ? WHERE quiz_id = ?",
+                (message_id, quiz_id),
+            )
 
     def get_active_quiz(self, channel_id: int) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
@@ -123,11 +175,34 @@ class QuizStore:
             ).fetchone()
         return self._row_to_dict(row) if row else None
 
+    def get_active_reaction_quiz(self, message_id: int) -> Optional[Dict[str, Any]]:
+        """Return the active reaction-only quiz for a Discord message ID, if any."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM quizzes
+                WHERE message_id = ? AND active = 1 AND reaction_only = 1
+                ORDER BY quiz_id DESC
+                LIMIT 1
+                """,
+                (message_id,),
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
     def close_active_quiz(self, channel_id: int) -> bool:
         with self._connect() as conn:
             cursor = conn.execute(
                 "UPDATE quizzes SET active = 0 WHERE channel_id = ? AND active = 1",
                 (channel_id,),
+            )
+            return cursor.rowcount > 0
+
+    def close_quiz_by_id(self, quiz_id: int) -> bool:
+        """Close a specific quiz by ID (used for rollback or explicit close)."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE quizzes SET active = 0 WHERE quiz_id = ? AND active = 1",
+                (quiz_id,),
             )
             return cursor.rowcount > 0
 
@@ -152,18 +227,54 @@ class QuizStore:
                     return True
         return False
 
+    def _evaluate_attempt(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        user_id: int,
+        guess: str,
+    ) -> Tuple[str, Dict[str, Any]]:
+        quiz = self._row_to_dict(row)
+        attempt = conn.execute(
+            "SELECT 1 FROM quiz_attempts WHERE quiz_id = ? AND user_id = ?",
+            (quiz["quiz_id"], user_id),
+        ).fetchone()
+        if attempt:
+            return "already_attempted", quiz
+
+        conn.execute(
+            "INSERT INTO quiz_attempts (quiz_id, user_id, answered_at) VALUES (?, ?, ?)",
+            (quiz["quiz_id"], user_id, time.time()),
+        )
+
+        if self._matches_answer(guess, quiz["options"], quiz["correct_answer"]):
+            new_winner_count = quiz["winner_count"] + 1
+            new_winner_id = quiz["winner_id"] if quiz["winner_id"] is not None else user_id
+            max_winners = quiz["max_winners"]
+            should_close = max_winners is not None and new_winner_count >= max_winners
+            new_active = 0 if should_close else 1
+            conn.execute(
+                "UPDATE quizzes SET active = ?, winner_id = ?, winner_count = ? WHERE quiz_id = ?",
+                (new_active, new_winner_id, new_winner_count, quiz["quiz_id"]),
+            )
+            quiz["active"] = bool(new_active)
+            quiz["winner_id"] = new_winner_id
+            quiz["winner_count"] = new_winner_count
+            return "correct", quiz
+
+        return "wrong", quiz
+
     def submit_answer(
         self,
         channel_id: int,
         user_id: int,
         guess: str,
     ) -> Tuple[str, Optional[Dict[str, Any]]]:
-        """Atomically evaluate a user's answer for the active channel quiz.
+        """Atomically evaluate a user's typed answer for the active channel quiz.
 
         Returns (status, quiz_dict) where status is one of:
-        'no_quiz', 'already_attempted', 'correct', 'wrong'.
+        'no_quiz', 'reaction_only', 'already_attempted', 'correct', 'wrong'.
         """
-        now = time.time()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -181,31 +292,53 @@ class QuizStore:
                     return "no_quiz", None
 
                 quiz = self._row_to_dict(row)
-                attempt = conn.execute(
-                    "SELECT 1 FROM quiz_attempts WHERE quiz_id = ? AND user_id = ?",
-                    (quiz["quiz_id"], user_id),
-                ).fetchone()
-                if attempt:
+                if quiz["reaction_only"]:
                     conn.execute("ROLLBACK")
-                    return "already_attempted", quiz
+                    return "reaction_only", quiz
 
-                conn.execute(
-                    "INSERT INTO quiz_attempts (quiz_id, user_id, answered_at) VALUES (?, ?, ?)",
-                    (quiz["quiz_id"], user_id, now),
-                )
-
-                if self._matches_answer(guess, quiz["options"], quiz["correct_answer"]):
-                    conn.execute(
-                        "UPDATE quizzes SET active = 0, winner_id = ? WHERE quiz_id = ?",
-                        (user_id, quiz["quiz_id"]),
-                    )
-                    quiz["active"] = False
-                    quiz["winner_id"] = user_id
-                    conn.execute("COMMIT")
-                    return "correct", quiz
-
+                status, updated_quiz = self._evaluate_attempt(conn, row, user_id, guess)
+                if status == "already_attempted":
+                    conn.execute("ROLLBACK")
+                    return status, updated_quiz
                 conn.execute("COMMIT")
-                return "wrong", quiz
+                return status, updated_quiz
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def submit_reaction_answer(
+        self,
+        message_id: int,
+        user_id: int,
+        guess: str,
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Atomically evaluate a user's emoji reaction for a reaction-only quiz.
+
+        Returns (status, quiz_dict) where status is one of:
+        'no_quiz', 'already_attempted', 'correct', 'wrong'.
+        """
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM quizzes
+                    WHERE message_id = ? AND active = 1 AND reaction_only = 1
+                    ORDER BY quiz_id DESC
+                    LIMIT 1
+                    """,
+                    (message_id,),
+                ).fetchone()
+                if not row:
+                    conn.execute("ROLLBACK")
+                    return "no_quiz", None
+
+                status, updated_quiz = self._evaluate_attempt(conn, row, user_id, guess)
+                if status == "already_attempted":
+                    conn.execute("ROLLBACK")
+                    return status, updated_quiz
+                conn.execute("COMMIT")
+                return status, updated_quiz
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
