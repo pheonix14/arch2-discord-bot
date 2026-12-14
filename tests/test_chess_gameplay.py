@@ -157,3 +157,103 @@ async def test_solo_ai_checkmate_never_touches_user_zero(tmp_path, monkeypatch):
     assert game.finished is True
     assert not ranks_file.exists()
     assert "<@0>" not in bot.channels[500].sent[-1]["embed"].description
+
+
+@pytest.mark.asyncio
+async def test_resolve_timeout_material_tiebreak_and_race_guard(tmp_path, monkeypatch):
+    ranks_file = tmp_path / "ranks.json"
+    monkeypatch.setattr(ranks, "RANKS_FILE", str(ranks_file))
+    bot = FakeBot(str(tmp_path / "chess.db"))
+    mgr = s.get_chess_manager(bot)
+
+    g1 = mgr.create_game(1, 2, guild_channel_id=500, time_limit_seconds=300)
+    g1.white_id, g1.black_id = 1, 2
+    g1.board = s.pychess.Board("4k3/8/8/8/8/8/8/4K2Q w - - 0 1")
+    mgr._persist_game(g1)
+
+    resolved = await s.resolve_timeout(bot, g1)
+    assert resolved is True
+    assert g1.finished is True
+    assert "wins on material" in bot.channels[500].sent[-1]["embed"].description
+    # Calling again under race guard is a no-op
+    assert await s.resolve_timeout(bot, g1) is False
+
+    # Tied material -> Draw
+    g2 = mgr.create_game(1, 2, guild_channel_id=500, time_limit_seconds=300)
+    g2.white_id, g2.black_id = 1, 2
+    g2.board = s.pychess.Board("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+    mgr._persist_game(g2)
+    assert await s.resolve_timeout(bot, g2) is True
+    assert "Draw" in bot.channels[500].sent[-1]["embed"].description
+
+
+@pytest.mark.asyncio
+async def test_dm_game_view_claim_draw_and_row_limits(tmp_path):
+    bot = FakeBot(str(tmp_path / "chess.db"))
+    mgr = s.get_chess_manager(bot)
+    game = mgr.create_game(1, 2)
+    game.white_id, game.black_id = 1, 2
+    # Force threefold repetition
+    for san in ["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1", "Ng8"]:
+        game.board.push_san(san)
+    assert game.board.can_claim_draw()
+
+    view1 = s.DMGameView(bot, game, viewer_id=1)
+    labels1 = [getattr(c, "label", getattr(getattr(c, "item", None), "label", "")) for c in view1.children]
+    assert "Claim Draw" in labels1
+
+    # Also test >20 queen moves + Claim Draw fits Discord's 25-item / 5-per-row cap
+    # Repeat a queen position 3 times so both >20 moves and can_claim_draw() are True
+    game.board = s.pychess.Board("4k3/8/8/3Q4/8/8/8/4K3 w - - 0 1")
+    for uci in ["d5e5", "e8d8", "e5d5", "d8e8", "d5e5", "e8d8", "e5d5", "d8e8"]:
+        game.board.push_uci(uci)
+    assert game.board.can_claim_draw()
+    view2 = s.DMGameView(bot, game, viewer_id=1, selected_from=s.pychess.D5)
+    assert len(view2.children) <= 25
+    row_counts = {}
+    for child in view2.children:
+        r = child.row if child.row is not None else 0
+        row_counts[r] = row_counts.get(r, 0) + 1
+    assert all(count <= 5 for count in row_counts.values())
+    assert set(row_counts.keys()).issubset({0, 1, 2, 3, 4})
+
+
+@pytest.mark.asyncio
+async def test_restore_active_games_and_dynamic_buttons(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(ranks, "RANKS_FILE", str(tmp_path / "ranks.json"))
+    db_path = str(tmp_path / "chess.db")
+    bot1 = FakeBot(db_path)
+    mgr1 = s.get_chess_manager(bot1)
+    expired = mgr1.create_game(1, 2, guild_channel_id=500, time_limit_seconds=60)
+    expired.ends_at = time.time() - 10
+    mgr1._persist_game(expired)
+
+    # Second game active with future timer
+    bot1_b = FakeBot(db_path)
+    mgr1_b = s.get_chess_manager(bot1_b)
+    future = mgr1_b.create_solo_game(3, difficulty="easy", guild_channel_id=500, time_limit_seconds=300)
+    future.ends_at = time.time() + 120
+    mgr1_b._persist_game(future)
+
+    # Fresh bot simulates restart
+    bot2 = FakeBot(db_path)
+    bot2.users[3] = FakeUser(3)
+    await s.restore_active_games(bot2)
+    mgr2 = s.get_chess_manager(bot2)
+
+    assert mgr2.get_game(1) is None
+    assert mgr2.get_game(2) is None
+    restored = mgr2.get_game(3)
+    assert restored is not None
+    assert restored.game_id == future.game_id
+    assert restored.timer_task is not None and not restored.timer_task.done()
+    mgr2.end_game(restored)
+
+    # DynamicItem round-trip parsing
+    piece_btn = s.ChessPieceButton(future.game_id, s.pychess.E2, "♙ e2", row=0)
+    m = s.ChessPieceButton.__discord_ui_compiled_template__.match(piece_btn.custom_id)
+    assert m is not None
+    rebuilt = await s.ChessPieceButton.from_custom_id(None, piece_btn.item, m)
+    assert rebuilt.game_id == future.game_id and rebuilt.square == s.pychess.E2

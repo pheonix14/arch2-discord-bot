@@ -1,10 +1,12 @@
 import asyncio
 import os
 import random
+import re
 import sys
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
 
 import discord
@@ -299,6 +301,9 @@ def _build_game_embed(
         f"**Status:** {turn_text}",
         f"**Recent moves:** `{recent_moves}`",
     ]
+    if game.ends_at is not None and not game.finished:
+        ends_dt = datetime.fromtimestamp(game.ends_at, timezone.utc)
+        desc_lines.append(f"**Time Left:** {discord.utils.format_dt(ends_dt, style='R')}")
     if status_note:
         desc_lines.append(f"\n{status_note}")
     if not game.finished and turn_id == viewer_id:
@@ -347,6 +352,30 @@ def _build_dm_payload(
     return embed, file, view
 
 
+async def _clear_previous_dm_view(bot: discord.Client, game: ChessGame, player_id: int) -> None:
+    prev = game.last_dm_messages.get(player_id)
+    if not prev:
+        return
+    ch_id, msg_id = prev
+    try:
+        user = bot.get_user(player_id)
+        if user is None:
+            user = await bot.fetch_user(player_id)
+        dm_ch = getattr(user, "dm_channel", None)
+        if dm_ch is None and hasattr(user, "create_dm"):
+            dm_ch = await user.create_dm()
+        if dm_ch is not None and hasattr(dm_ch, "fetch_message"):
+            old_msg = await dm_ch.fetch_message(msg_id)
+            await old_msg.edit(view=None)
+            return
+        ch = bot.get_channel(ch_id)
+        if ch is not None and hasattr(ch, "fetch_message"):
+            old_msg = await ch.fetch_message(msg_id)
+            await old_msg.edit(view=None)
+    except Exception:
+        pass
+
+
 async def send_board_to_player(
     bot: discord.Client,
     game: ChessGame,
@@ -363,6 +392,8 @@ async def send_board_to_player(
         except Exception:
             return False
 
+    await _clear_previous_dm_view(bot, game, player_id)
+
     embed, file, view = _build_dm_payload(
         bot,
         game,
@@ -372,9 +403,13 @@ async def send_board_to_player(
     )
 
     try:
-        await user.send(embed=embed, file=file, view=view)
+        sent_msg = await user.send(embed=embed, file=file, view=view)
+        if sent_msg is not None and getattr(sent_msg, "id", None):
+            ch_id = getattr(getattr(sent_msg, "channel", None), "id", player_id)
+            game.last_dm_messages[player_id] = (int(ch_id), int(sent_msg.id))
+            get_chess_manager(bot)._persist_game(game)
         return True
-    except discord.Forbidden:
+    except discord.HTTPException:
         return False
 
 
@@ -461,6 +496,115 @@ async def claim_draw_game(bot: discord.Client, game: ChessGame, user_id: int) ->
             status_note=f"**<@{user_id}> claimed a draw ({reason}).**",
         )
         return True, reason
+
+
+async def resolve_timeout(bot: discord.Client, game: ChessGame) -> bool:
+    """Resolve an expired match timer using remaining board material score."""
+    async with game._lock:
+        if game.finished:
+            return False
+        white_pts, black_pts = calculate_material_score(game.board)
+        if white_pts > black_pts:
+            winner_id: Optional[int] = game.white_id
+            is_draw = False
+            note = (
+                f"**Time's up! {player_label(game, game.white_id)} wins on material "
+                f"({white_pts} vs {black_pts} pts)!**"
+            )
+        elif black_pts > white_pts:
+            winner_id = game.black_id
+            is_draw = False
+            note = (
+                f"**Time's up! {player_label(game, game.black_id)} wins on material "
+                f"({black_pts} vs {white_pts} pts)!**"
+            )
+        else:
+            winner_id = None
+            is_draw = True
+            note = (
+                f"**Time's up! Equal material ({white_pts} vs {black_pts} pts) — Draw!**"
+            )
+        return await _finalize_locked(
+            bot,
+            game,
+            winner_id=winner_id,
+            is_draw=is_draw,
+            status_note=note,
+        )
+
+
+async def _watch_match_timer(bot: discord.Client, game: ChessGame) -> None:
+    try:
+        delay = max(0.0, (game.ends_at or time.time()) - time.time())
+        if delay > 0:
+            await asyncio.sleep(delay)
+        await resolve_timeout(bot, game)
+    except asyncio.CancelledError:
+        return
+
+
+def start_match_timer(bot: discord.Client, game: ChessGame) -> None:
+    if game.finished or game.ends_at is None:
+        return
+    if game.timer_task is not None and not game.timer_task.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = getattr(bot, "loop", None)
+    if loop is None or loop.is_closed():
+        return
+    game.timer_task = loop.create_task(_watch_match_timer(bot, game))
+
+
+async def restore_active_games(bot: discord.Client) -> int:
+    """Restore unfinished SQLite chess games and re-arm or resolve match timers."""
+    manager = get_chess_manager(bot)
+    if manager._restored or manager.store is None:
+        return 0
+    manager._restored = True
+
+    rows = manager.store.load_active_games()
+    restored = 0
+    for row in rows:
+        gid = row["game_id"]
+        if gid in manager.games_by_id:
+            continue
+        try:
+            board = pychess.Board(row["fen"])
+        except Exception:
+            manager.store.mark_finished(gid)
+            continue
+
+        game = ChessGame(
+            game_id=gid,
+            white_id=row["white_id"],
+            black_id=row["black_id"],
+            board=board,
+            moves=row["moves"],
+            guild_channel_id=row["guild_channel_id"],
+            draw_offer_by=row["draw_offer_by"],
+            finished=False,
+            is_ai=row["is_ai"],
+            ai_difficulty=row["ai_difficulty"],
+            time_limit_seconds=row["time_limit_seconds"],
+            started_at=row["started_at"],
+            ends_at=row["ends_at"],
+            pending_from=row["pending_from"],
+            last_dm_messages=row["last_dm_messages"],
+        )
+        manager.active_games[game.white_id] = game
+        if not game.is_ai and game.black_id != 0:
+            manager.active_games[game.black_id] = game
+        manager.games_by_id[game.game_id] = game
+        restored += 1
+
+        if game.ends_at is not None:
+            if game.ends_at <= time.time():
+                await resolve_timeout(bot, game)
+            else:
+                start_match_timer(bot, game)
+    return restored
 
 
 async def process_dm_move(
@@ -562,31 +706,320 @@ async def process_dm_move(
         return True, None
 
 
+async def _lookup_active_game(bot: discord.Client, game_id: str) -> Optional[ChessGame]:
+    manager = get_chess_manager(bot)
+    game = manager.get_game_by_id(game_id)
+    if game is None and manager.store is not None and not manager._restored:
+        await restore_active_games(bot)
+        game = manager.get_game_by_id(game_id)
+    return game
+
+
+class ChessDrawReplyButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"cdr:(?P<gid>[A-Za-z0-9_-]+):(?P<off>\d+):(?P<ans>accept|decline)",
+):
+    def __init__(self, game_id: str, offerer_id: int, answer: str, *, row: Optional[int] = 0) -> None:
+        self.game_id = game_id
+        self.offerer_id = offerer_id
+        self.answer = answer
+        label = "Accept Draw" if answer == "accept" else "Decline"
+        style = discord.ButtonStyle.success if answer == "accept" else discord.ButtonStyle.danger
+        super().__init__(
+            discord.ui.Button(
+                label=label,
+                style=style,
+                custom_id=f"cdr:{game_id}:{offerer_id}:{answer}",
+                row=row,
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> "ChessDrawReplyButton":
+        return cls(
+            game_id=match.group("gid"),
+            offerer_id=int(match.group("off")),
+            answer=match.group("ans"),
+            row=getattr(item, "row", 0),
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        game = await _lookup_active_game(interaction.client, self.game_id)
+        if game is None or game.finished or game.draw_offer_by != self.offerer_id:
+            await interaction.response.send_message("This draw offer is no longer active.", ephemeral=True)
+            return
+        if self.answer == "accept":
+            async with game._lock:
+                if game.finished or game.draw_offer_by != self.offerer_id:
+                    await interaction.response.send_message("This draw offer is no longer active.", ephemeral=True)
+                    return
+                await interaction.response.edit_message(content="Draw accepted!", view=None)
+                await _finalize_locked(
+                    interaction.client,
+                    game,
+                    is_draw=True,
+                    status_note="**Game drawn by mutual agreement.**",
+                )
+        else:
+            game.draw_offer_by = None
+            get_chess_manager(interaction.client)._persist_game(game)
+            await interaction.response.edit_message(content="Draw offer declined.", view=None)
+
+
 class DrawOfferView(discord.ui.View):
     def __init__(self, bot: discord.Client, game: ChessGame, offerer_id: int) -> None:
-        super().__init__(timeout=120)
+        super().__init__(timeout=None)
         self.bot = bot
         self.game = game
         self.offerer_id = offerer_id
+        self.add_item(ChessDrawReplyButton(game.game_id, offerer_id, "accept", row=0))
+        self.add_item(ChessDrawReplyButton(game.game_id, offerer_id, "decline", row=0))
 
-    @discord.ui.button(label="Accept Draw", style=discord.ButtonStyle.success)
-    async def accept_draw(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        async with self.game._lock:
-            if self.game.finished or self.game.draw_offer_by != self.offerer_id:
-                await interaction.response.send_message("This draw offer is no longer active.", ephemeral=True)
-                return
-            await interaction.response.edit_message(content="Draw accepted!", view=None)
-            await _finalize_locked(
-                self.bot,
-                self.game,
-                is_draw=True,
-                status_note="**Game drawn by mutual agreement.**",
+
+class ChessPieceButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"cp:(?P<gid>[A-Za-z0-9_-]+):(?P<sq>\d+)",
+):
+    def __init__(self, game_id: str, square: int, label: str, *, row: Optional[int] = None) -> None:
+        self.game_id = game_id
+        self.square = square
+        super().__init__(
+            discord.ui.Button(
+                label=label[:80],
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"cp:{game_id}:{square}",
+                row=row,
             )
+        )
 
-    @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
-    async def decline_draw(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        self.game.draw_offer_by = None
-        await interaction.response.edit_message(content="Draw offer declined.", view=None)
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> "ChessPieceButton":
+        return cls(
+            game_id=match.group("gid"),
+            square=int(match.group("sq")),
+            label=getattr(item, "label", "Piece"),
+            row=getattr(item, "row", None),
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = interaction.client
+        game = await _lookup_active_game(bot, self.game_id)
+        if game is None or game.finished or game.current_turn_id() != interaction.user.id:
+            await interaction.response.send_message("It is not your turn.", ephemeral=True)
+            return
+        sq_name = pychess.square_name(self.square)
+        piece = game.board.piece_at(self.square)
+        piece_names = {
+            pychess.PAWN: "Pawn",
+            pychess.KNIGHT: "Knight",
+            pychess.BISHOP: "Bishop",
+            pychess.ROOK: "Rook",
+            pychess.QUEEN: "Queen",
+            pychess.KING: "King",
+        }
+        p_name = piece_names.get(piece.piece_type, "Piece") if piece else "Piece"
+        await interaction.response.defer()
+        embed, file, new_view = _build_dm_payload(
+            bot,
+            game,
+            interaction.user.id,
+            status_note=f"Selected **{p_name} on {sq_name}** — choose a destination square:",
+            selected_from=self.square,
+            dest_page=0,
+        )
+        await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
+
+
+class ChessDestButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"cd:(?P<gid>[A-Za-z0-9_-]+):(?P<uci>[a-h1-8qrbn]+)",
+):
+    def __init__(
+        self,
+        game_id: str,
+        uci_move: str,
+        label: str,
+        *,
+        is_capture: bool = False,
+        row: Optional[int] = None,
+    ) -> None:
+        self.game_id = game_id
+        self.uci_move = uci_move
+        super().__init__(
+            discord.ui.Button(
+                label=label[:80],
+                style=discord.ButtonStyle.success if is_capture else discord.ButtonStyle.primary,
+                custom_id=f"cd:{game_id}:{uci_move}",
+                row=row,
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> "ChessDestButton":
+        style = getattr(item, "style", discord.ButtonStyle.primary)
+        return cls(
+            game_id=match.group("gid"),
+            uci_move=match.group("uci"),
+            label=getattr(item, "label", match.group("uci")),
+            is_capture=(style == discord.ButtonStyle.success),
+            row=getattr(item, "row", None),
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = interaction.client
+        game = await _lookup_active_game(bot, self.game_id)
+        if game is None or game.finished or game.current_turn_id() != interaction.user.id:
+            await interaction.response.send_message("It is not your turn.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        ok, err = await process_dm_move(bot, game, interaction.user.id, self.uci_move)
+        if not ok and err:
+            await interaction.followup.send(err, ephemeral=True)
+
+
+class ChessActionButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"ca:(?P<gid>[A-Za-z0-9_-]+):(?P<act>more|back|board|offer_draw|claim_draw|resign):(?P<param>[A-Za-z0-9_-]+)",
+):
+    def __init__(
+        self,
+        game_id: str,
+        action: str,
+        param: str,
+        label: str,
+        style: discord.ButtonStyle,
+        *,
+        row: Optional[int] = None,
+    ) -> None:
+        self.game_id = game_id
+        self.action = action
+        self.param = param
+        super().__init__(
+            discord.ui.Button(
+                label=label[:80],
+                style=style,
+                custom_id=f"ca:{game_id}:{action}:{param}",
+                row=row,
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> "ChessActionButton":
+        return cls(
+            game_id=match.group("gid"),
+            action=match.group("act"),
+            param=match.group("param"),
+            label=getattr(item, "label", match.group("act").replace("_", " ").title()),
+            style=getattr(item, "style", discord.ButtonStyle.secondary),
+            row=getattr(item, "row", None),
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = interaction.client
+        game = await _lookup_active_game(bot, self.game_id)
+        if game is None:
+            await interaction.response.send_message("This chess game is no longer active.", ephemeral=True)
+            return
+
+        if self.action == "board":
+            await interaction.response.defer(ephemeral=True)
+            await send_board_to_player(bot, game, interaction.user.id)
+            return
+
+        if game.finished:
+            await interaction.response.send_message("Game is already over.", ephemeral=True)
+            return
+
+        if self.action == "offer_draw":
+            if game.is_ai:
+                await interaction.response.send_message("You cannot offer a draw to Archy AI.", ephemeral=True)
+                return
+            if game.draw_offer_by == interaction.user.id:
+                await interaction.response.send_message("You already offered a draw.", ephemeral=True)
+                return
+            game.draw_offer_by = interaction.user.id
+            get_chess_manager(bot)._persist_game(game)
+            opp_id = game.opponent_id(interaction.user.id)
+            opp = bot.get_user(opp_id) or await bot.fetch_user(opp_id)
+            await opp.send(
+                f"<@{interaction.user.id}> offered a draw.",
+                view=DrawOfferView(bot, game, interaction.user.id),
+            )
+            await interaction.response.send_message("Draw offer sent to your opponent's DM.", ephemeral=True)
+            return
+
+        if self.action == "claim_draw":
+            ok, info = await claim_draw_game(bot, game, interaction.user.id)
+            if ok:
+                await interaction.response.send_message(f"Draw claimed ({info}).", ephemeral=True)
+            else:
+                await interaction.response.send_message(info, ephemeral=True)
+            return
+
+        if self.action == "resign":
+            await interaction.response.send_message("You resigned.", ephemeral=True)
+            await resign_game(bot, game, interaction.user.id)
+            return
+
+        if game.current_turn_id() != interaction.user.id:
+            await interaction.response.send_message("It is not your turn.", ephemeral=True)
+            return
+
+        if self.action == "back":
+            await interaction.response.defer()
+            embed, file, new_view = _build_dm_payload(
+                bot,
+                game,
+                interaction.user.id,
+                status_note="Choose a piece below to move:",
+                selected_from=None,
+            )
+            await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
+            return
+
+        if self.action == "more":
+            sq_str, page_str = self.param.split("_", 1)
+            sq = int(sq_str)
+            np = int(page_str)
+            await interaction.response.defer()
+            sq_name = pychess.square_name(sq)
+            embed, file, new_view = _build_dm_payload(
+                bot,
+                game,
+                interaction.user.id,
+                status_note=f"Selected piece on **{sq_name}** (page {np + 1}) — choose destination:",
+                selected_from=sq,
+                dest_page=np,
+            )
+            await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
+
+
+CHESS_DYNAMIC_ITEMS = (
+    ChessPieceButton,
+    ChessDestButton,
+    ChessActionButton,
+    ChessDrawReplyButton,
+)
 
 
 class DMGameView(discord.ui.View):
@@ -605,11 +1038,35 @@ class DMGameView(discord.ui.View):
         self.selected_from = selected_from
         self.dest_page = dest_page
 
-        if not game.finished and viewer_id is not None and game.current_turn_id() == viewer_id:
+        is_turn = not game.finished and viewer_id is not None and game.current_turn_id() == viewer_id
+        if is_turn:
             if self.selected_from is None:
                 self._add_piece_buttons()
             else:
                 self._add_destination_buttons()
+
+        self.add_item(
+            ChessActionButton(
+                game.game_id, "board", "0", "Show Board", discord.ButtonStyle.secondary, row=4
+            )
+        )
+        if not game.is_ai:
+            self.add_item(
+                ChessActionButton(
+                    game.game_id, "offer_draw", "0", "Offer Draw", discord.ButtonStyle.primary, row=4
+                )
+            )
+        if is_turn and game.board.can_claim_draw():
+            self.add_item(
+                ChessActionButton(
+                    game.game_id, "claim_draw", "0", "Claim Draw", discord.ButtonStyle.success, row=4
+                )
+            )
+        self.add_item(
+            ChessActionButton(
+                game.game_id, "resign", "0", "Resign", discord.ButtonStyle.danger, row=4
+            )
+        )
 
     def _add_piece_buttons(self) -> None:
         legal_moves = list(self.game.board.legal_moves)
@@ -622,47 +1079,19 @@ class DMGameView(discord.ui.View):
             pychess.QUEEN: "♕",
             pychess.KING: "♔",
         }
-        piece_names = {
-            pychess.PAWN: "Pawn",
-            pychess.KNIGHT: "Knight",
-            pychess.BISHOP: "Bishop",
-            pychess.ROOK: "Rook",
-            pychess.QUEEN: "Queen",
-            pychess.KING: "King",
-        }
 
         for idx, sq in enumerate(from_squares[:20]):
             piece = self.game.board.piece_at(sq)
             sq_name = pychess.square_name(sq)
             emoji = piece_symbols.get(piece.piece_type, "♟") if piece else "♟"
-            p_name = piece_names.get(piece.piece_type, "Piece") if piece else "Piece"
-            btn = discord.ui.Button(
-                label=f"{emoji} {sq_name}",
-                style=discord.ButtonStyle.secondary,
-                row=idx // 5,
-            )
-
-            async def on_piece_click(
-                interaction: discord.Interaction,
-                square: int = sq,
-                piece_label: str = f"{p_name} on {sq_name}",
-            ) -> None:
-                if self.game.finished or self.game.current_turn_id() != interaction.user.id:
-                    await interaction.response.send_message("It is not your turn.", ephemeral=True)
-                    return
-                await interaction.response.defer()
-                embed, file, new_view = _build_dm_payload(
-                    self.bot,
-                    self.game,
-                    interaction.user.id,
-                    status_note=f"Selected **{piece_label}** — choose a destination square:",
-                    selected_from=square,
-                    dest_page=0,
+            self.add_item(
+                ChessPieceButton(
+                    self.game.game_id,
+                    sq,
+                    f"{emoji} {sq_name}",
+                    row=idx // 5,
                 )
-                await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
-
-            btn.callback = on_piece_click
-            self.add_item(btn)
+            )
 
     def _add_destination_buttons(self) -> None:
         legal_moves = [m for m in self.game.board.legal_moves if m.from_square == self.selected_from]
@@ -686,107 +1115,39 @@ class DMGameView(discord.ui.View):
             san = self.game.board.san(m)
             is_capture = self.game.board.is_capture(m)
             label = f"⚔ {to_name} ({san})" if is_capture else f"{to_name} ({san})"
-            btn = discord.ui.Button(
-                label=label[:80],
-                style=discord.ButtonStyle.success if is_capture else discord.ButtonStyle.primary,
-                row=idx // 5,
+            self.add_item(
+                ChessDestButton(
+                    self.game.game_id,
+                    m.uci(),
+                    label,
+                    is_capture=is_capture,
+                    row=idx // 5,
+                )
             )
-
-            async def on_dest_click(interaction: discord.Interaction, uci_move: str = m.uci()) -> None:
-                if self.game.finished or self.game.current_turn_id() != interaction.user.id:
-                    await interaction.response.send_message("It is not your turn.", ephemeral=True)
-                    return
-                await interaction.response.defer()
-                ok, err = await process_dm_move(self.bot, self.game, interaction.user.id, uci_move)
-                if not ok and err:
-                    await interaction.followup.send(err, ephemeral=True)
-
-            btn.callback = on_dest_click
-            self.add_item(btn)
 
         if len(unique_moves) > 20:
             next_page = 0 if start + per_page >= len(unique_moves) else self.dest_page + 1
-            more_btn = discord.ui.Button(
-                label="More Moves ▶",
-                style=discord.ButtonStyle.secondary,
-                row=3,
-            )
-
-            async def on_more_click(interaction: discord.Interaction, np: int = next_page) -> None:
-                if self.game.finished or self.game.current_turn_id() != interaction.user.id:
-                    await interaction.response.send_message("It is not your turn.", ephemeral=True)
-                    return
-                await interaction.response.defer()
-                sq_name = pychess.square_name(self.selected_from)
-                embed, file, new_view = _build_dm_payload(
-                    self.bot,
-                    self.game,
-                    interaction.user.id,
-                    status_note=f"Selected piece on **{sq_name}** (page {np + 1}) — choose destination:",
-                    selected_from=self.selected_from,
-                    dest_page=np,
+            self.add_item(
+                ChessActionButton(
+                    self.game.game_id,
+                    "more",
+                    f"{self.selected_from}_{next_page}",
+                    "More Moves ▶",
+                    discord.ButtonStyle.secondary,
+                    row=3,
                 )
-                await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
-
-            more_btn.callback = on_more_click
-            self.add_item(more_btn)
-
-        back_btn = discord.ui.Button(
-            label="⬅ Back",
-            style=discord.ButtonStyle.secondary,
-            row=4,
-        )
-
-        async def on_back_click(interaction: discord.Interaction) -> None:
-            if self.game.finished or self.game.current_turn_id() != interaction.user.id:
-                await interaction.response.send_message("It is not your turn.", ephemeral=True)
-                return
-            await interaction.response.defer()
-            embed, file, new_view = _build_dm_payload(
-                self.bot,
-                self.game,
-                interaction.user.id,
-                status_note="Choose a piece below to move:",
-                selected_from=None,
             )
-            await interaction.edit_original_response(embed=embed, attachments=[file], view=new_view)
 
-        back_btn.callback = on_back_click
-        self.add_item(back_btn)
-
-    @discord.ui.button(label="Show Board", style=discord.ButtonStyle.secondary, row=4)
-    async def show_board(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.defer(ephemeral=True)
-        await send_board_to_player(self.bot, self.game, interaction.user.id)
-
-    @discord.ui.button(label="Offer Draw", style=discord.ButtonStyle.primary, row=4)
-    async def offer_draw(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if self.game.finished:
-            await interaction.response.send_message("Game is already over.", ephemeral=True)
-            return
-        if self.game.is_ai:
-            await interaction.response.send_message("You cannot offer a draw to Archy AI.", ephemeral=True)
-            return
-        if self.game.draw_offer_by == interaction.user.id:
-            await interaction.response.send_message("You already offered a draw.", ephemeral=True)
-            return
-        self.game.draw_offer_by = interaction.user.id
-        get_chess_manager(self.bot)._persist_game(self.game)
-        opp_id = self.game.opponent_id(interaction.user.id)
-        opp = self.bot.get_user(opp_id) or await self.bot.fetch_user(opp_id)
-        await opp.send(
-            f"<@{interaction.user.id}> offered a draw.",
-            view=DrawOfferView(self.bot, self.game, interaction.user.id),
+        self.add_item(
+            ChessActionButton(
+                self.game.game_id,
+                "back",
+                "0",
+                "⬅ Back",
+                discord.ButtonStyle.secondary,
+                row=4,
+            )
         )
-        await interaction.response.send_message("Draw offer sent to your opponent's DM.", ephemeral=True)
-
-    @discord.ui.button(label="Resign", style=discord.ButtonStyle.danger, row=4)
-    async def resign(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if self.game.finished:
-            await interaction.response.send_message("Game is already over.", ephemeral=True)
-            return
-        await interaction.response.send_message("You resigned.", ephemeral=True)
-        await resign_game(self.bot, self.game, interaction.user.id)
 
 
 class ChallengeView(discord.ui.View):
