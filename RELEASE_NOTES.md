@@ -16,6 +16,9 @@
   - Added `!tools` / `/tools` directory listing both **John the Ripper** & **Wireshark**, categorized under **Tools** in `!help`.
 - **Fun & Games Directory (`!games list` / `/games list`)**:
   - Upgraded `!games` / `!games list` and `/games list` to display a complete directory of playable fun & games commands (`flip`, `grab`, `chess`, `cb`, `quiz`, `work`, `daily`, `shop`, `tools`, `rip`, `wireshark`) alongside channel filter settings.
+- **Reaction Quizzes, `!quizbutton` & `@archy` Role Mentions**:
+  - Added emoji-reaction quizzes with configurable winner limits and `!quizbutton` / `/quizbutton` admin quiz controls (`quiz/`, `commands/quiz/quizbutton.py`, `slash_commands/quiz/quizbutton.py`).
+  - Added managed `@archy` role-mention prefix recognition (`<@&role_id> `) alongside user `@Archy`, `archy `, and custom guild prefixes (`helper.py`).
 
 ## Previous V2.4 Highlights
 - **Shortcut Command `cb @user`**:
