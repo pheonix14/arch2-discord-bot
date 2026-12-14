@@ -257,3 +257,53 @@ async def test_restore_active_games_and_dynamic_buttons(tmp_path, monkeypatch):
     assert m is not None
     rebuilt = await s.ChessPieceButton.from_custom_id(None, piece_btn.item, m)
     assert rebuilt.game_id == future.game_id and rebuilt.square == s.pychess.E2
+
+
+@pytest.mark.asyncio
+async def test_pvp_channel_update_posts_board_png_on_every_move(tmp_path, monkeypatch):
+    monkeypatch.setattr(ranks, "RANKS_FILE", str(tmp_path / "ranks.json"))
+    bot = FakeBot(str(tmp_path / "chess.db"))
+    mgr = s.get_chess_manager(bot)
+    game = mgr.create_game(1, 2, guild_channel_id=500, time_limit_seconds=600)
+    game.white_id, game.black_id = 1, 2
+
+    ok1, _ = await s.process_dm_move(bot, game, 1, "e4")
+    assert ok1 is True
+    assert len(bot.channels[500].sent) == 1
+    msg1 = bot.channels[500].sent[0]
+    assert msg1["file"].filename == "board.png"
+    assert "<@1>" in msg1["embed"].description and "e4" in msg1["embed"].description
+    assert "Time Left:" in msg1["embed"].description
+
+    ok2, _ = await s.process_dm_move(bot, game, 2, "e5")
+    assert ok2 is True
+    assert len(bot.channels[500].sent) == 2
+    msg2 = bot.channels[500].sent[1]
+    assert msg2["file"].filename == "board.png"
+    assert "<@2>" in msg2["embed"].description and "e5" in msg2["embed"].description
+
+
+@pytest.mark.asyncio
+async def test_closed_dm_and_uncached_channel_resilience(tmp_path, monkeypatch):
+    monkeypatch.setattr(ranks, "RANKS_FILE", str(tmp_path / "ranks.json"))
+    bot = FakeBot(str(tmp_path / "chess.db"))
+
+    async def fail_send(**kwargs):
+        raise discord.HTTPException(types.SimpleNamespace(status=403, reason="Forbidden"), "Cannot send")
+
+    bot.users[1].send = fail_send
+    uncached_ch = FakeChannel(600)
+    bot.fetch_channel = lambda cid: _async_return(uncached_ch if cid == 600 else bot.channels[cid])
+
+    mgr = s.get_chess_manager(bot)
+    game = mgr.create_game(1, 2, guild_channel_id=600)
+    game.white_id, game.black_id = 1, 2
+
+    ok, _ = await s.process_dm_move(bot, game, 1, "e4")
+    assert ok is True
+    assert len(bot.users[2].sent) == 1
+    assert len(uncached_ch.sent) == 1
+
+
+async def _async_return(val):
+    return val

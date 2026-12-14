@@ -413,26 +413,101 @@ async def send_board_to_player(
         return False
 
 
+async def _resolve_channel(bot: discord.Client, channel_id: Optional[int]):
+    if not channel_id:
+        return None
+    channel = bot.get_channel(channel_id)
+    if channel is not None:
+        return channel
+    try:
+        return await bot.fetch_channel(channel_id)
+    except Exception:
+        return None
+
+
+async def post_channel_update(
+    bot: discord.Client,
+    game: ChessGame,
+    *,
+    mover_id: Optional[int] = None,
+    move_san: Optional[str] = None,
+    from_sq: Optional[str] = None,
+    to_sq: Optional[str] = None,
+    status_note: Optional[str] = None,
+    include_board: bool = True,
+) -> None:
+    if not game.guild_channel_id:
+        return
+    channel = await _resolve_channel(bot, game.guild_channel_id)
+    if channel is None:
+        return
+
+    lines = [
+        f"{player_label(game, game.white_id)} (White) vs {player_label(game, game.black_id)} (Black)"
+    ]
+    if mover_id is not None and move_san:
+        mover_color = "White" if mover_id == game.white_id else "Black"
+        sq_part = f" (`{from_sq} -> {to_sq}`)" if from_sq and to_sq else ""
+        lines.append(f"**Move:** {player_label(game, mover_id)} ({mover_color}) played `{move_san}`{sq_part}")
+    if status_note:
+        lines.append(status_note)
+    if not game.finished:
+        next_id = game.current_turn_id()
+        next_color = "White" if game.board.turn == pychess.WHITE else "Black"
+        lines.append(f"**Next turn:** {player_label(game, next_id)} ({next_color})")
+        if game.ends_at is not None:
+            ends_dt = datetime.fromtimestamp(game.ends_at, timezone.utc)
+            lines.append(f"**Time Left:** {discord.utils.format_dt(ends_dt, style='R')}")
+    recent_moves = " ".join(game.moves[-10:]) if game.moves else "No moves yet"
+    lines.append(f"**Recent moves:** `{recent_moves}`")
+
+    title = "Chess Match Finished" if game.finished else "Chess Match Update"
+    embed = build_embed(title, "\n".join(lines))
+    try:
+        if include_board:
+            buf = render_board_png(
+                game.board,
+                perspective_black=False,
+                last_move_squares=game.last_move_squares(),
+                check_square=game.check_square(),
+            )
+            file = discord.File(buf, filename="board.png")
+            embed.set_image(url="attachment://board.png")
+            await channel.send(embed=embed, file=file)
+        else:
+            await channel.send(embed=embed)
+    except Exception:
+        pass
+
+
 async def broadcast_game_state(
     bot: discord.Client,
     game: ChessGame,
     status_note: Optional[str] = None,
+    *,
+    mover_id: Optional[int] = None,
+    move_san: Optional[str] = None,
+    from_sq: Optional[str] = None,
+    to_sq: Optional[str] = None,
 ) -> None:
     await send_board_to_player(bot, game, game.white_id, status_note=status_note)
     await send_board_to_player(bot, game, game.black_id, status_note=status_note)
 
-    if game.finished and game.guild_channel_id:
-        channel = bot.get_channel(game.guild_channel_id)
-        if channel is not None:
-            try:
-                await channel.send(
-                    embed=build_embed(
-                        "Chess Match Finished",
-                        f"{player_label(game, game.white_id)} (White) vs {player_label(game, game.black_id)} (Black)\n{status_note or ''}",
-                    )
-                )
-            except Exception:
-                pass
+    should_post_channel = (
+        game.guild_channel_id is not None
+        and (game.finished or (not game.is_ai and mover_id is not None))
+    )
+    if should_post_channel:
+        await post_channel_update(
+            bot,
+            game,
+            mover_id=mover_id,
+            move_san=move_san,
+            from_sq=from_sq,
+            to_sq=to_sq,
+            status_note=status_note,
+            include_board=True,
+        )
 
 
 def _outcome_text(game: ChessGame, claim_draw: bool = False) -> str:
@@ -452,6 +527,10 @@ async def _finalize_locked(
     winner_id: Optional[int] = None,
     is_draw: bool = False,
     status_note: str = "",
+    mover_id: Optional[int] = None,
+    move_san: Optional[str] = None,
+    from_sq: Optional[str] = None,
+    to_sq: Optional[str] = None,
 ) -> bool:
     if game.finished:
         return False
@@ -459,7 +538,15 @@ async def _finalize_locked(
     manager.end_game(game)
     if not game.is_ai:
         record_chess_result(game.white_id, game.black_id, winner_id=winner_id, is_draw=is_draw)
-    await broadcast_game_state(bot, game, status_note=status_note)
+    await broadcast_game_state(
+        bot,
+        game,
+        status_note=status_note,
+        mover_id=mover_id,
+        move_san=move_san,
+        from_sq=from_sq,
+        to_sq=to_sq,
+    )
     return True
 
 
@@ -658,6 +745,8 @@ async def process_dm_move(
             )
 
         game.pending_from.pop(player_id, None)
+        from_sq = pychess.square_name(move.from_square)
+        to_sq = pychess.square_name(move.to_square)
         san = game.board.san(move)
         game.board.push(move)
         game.moves.append(san)
@@ -672,7 +761,17 @@ async def process_dm_move(
             if not is_draw:
                 winner_id = game.white_id if outcome.winner == pychess.WHITE else game.black_id
             note = f"Last move: `{san}`\n**{_outcome_text(game)}**"
-            await _finalize_locked(bot, game, winner_id=winner_id, is_draw=is_draw, status_note=note)
+            await _finalize_locked(
+                bot,
+                game,
+                winner_id=winner_id,
+                is_draw=is_draw,
+                status_note=note,
+                mover_id=player_id,
+                move_san=san,
+                from_sq=from_sq,
+                to_sq=to_sq,
+            )
             return True, None
 
         if game.is_ai and game.current_turn_id() == 0:
@@ -702,7 +801,15 @@ async def process_dm_move(
             note = f"Last move: `{san}` — **Check!**"
 
         manager._persist_game(game)
-        await broadcast_game_state(bot, game, status_note=note)
+        await broadcast_game_state(
+            bot,
+            game,
+            status_note=note,
+            mover_id=player_id if not game.is_ai else None,
+            move_san=san if not game.is_ai else None,
+            from_sq=from_sq if not game.is_ai else None,
+            to_sq=to_sq if not game.is_ai else None,
+        )
         return True, None
 
 
