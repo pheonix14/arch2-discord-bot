@@ -673,6 +673,7 @@ def build_admin_help_embed(
         f"`{prefix}grab start | stop | toggle`",
         f"`{prefix}quiz create <question> | [options] | <answer>` / `/quiz create`",
         f"`{prefix}quiz close` / `/quiz close`",
+        f"`{prefix}quizbutton` / `/quizbutton`",
         f"`{prefix}prefix <new_prefix | reset>` / `/prefix`",
     ]
 
