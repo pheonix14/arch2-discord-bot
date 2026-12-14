@@ -353,9 +353,17 @@ def test_reloader_classifies_and_purges_chess_module(tmp_path):
     handler = _HotReloadHandler(fake_engine)
     assert handler._classify_path(str(tmp_path / "chess" / "service.py")) == "modules"
 
+    saved_modules = {
+        name: mod
+        for name, mod in list(sys.modules.items())
+        if any(name == pkg or name.startswith(f"{pkg}.") for pkg in FEATURE_PACKAGES)
+    }
     sys.modules["chess.dummy_mod"] = types.ModuleType("chess.dummy_mod")
-    purge_feature_modules()
-    assert "chess.dummy_mod" not in sys.modules
+    try:
+        purge_feature_modules()
+        assert "chess.dummy_mod" not in sys.modules
+    finally:
+        sys.modules.update(saved_modules)
 
 
 def test_parse_solo_and_challenge_args():
