@@ -59,7 +59,7 @@ class ChessBattleSlashCommand(BaseSlashCommand):
                 bot=bot,
                 challenger_id=interaction.user.id,
                 opponent_id=opponent.id,
-                guild_channel_id=interaction.channel_id,
+                guild_channel_id=interaction.channel_id if interaction.guild_id else None,
                 time_limit_seconds=time_limit_seconds,
             )
             await interaction.response.send_message(

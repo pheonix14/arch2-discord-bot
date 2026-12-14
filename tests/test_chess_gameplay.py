@@ -372,3 +372,116 @@ def test_parse_solo_and_challenge_args():
     assert s.parse_solo_args(("easy",)) == ("easy", None)
     with pytest.raises(ValueError):
         s.parse_solo_args(("hard", "notatime"))
+
+
+@pytest.mark.asyncio
+async def test_restore_active_games_preserves_move_stack_and_threefold_repetition(tmp_path):
+    db_path = str(tmp_path / "chess.db")
+    bot1 = FakeBot(db_path)
+    mgr1 = s.get_chess_manager(bot1)
+    game = mgr1.create_game(1, 2, guild_channel_id=500)
+    game.white_id, game.black_id = 1, 2
+    for idx, mv in enumerate(["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1", "Ng8"]):
+        actor = 1 if idx % 2 == 0 else 2
+        ok, err = await s.process_dm_move(bot1, game, actor, mv)
+        assert ok is True, err
+    assert game.board.can_claim_threefold_repetition() is True
+
+    bot2 = FakeBot(db_path)
+    restored_count = await s.restore_active_games(bot2)
+    assert restored_count == 1
+    restored = s.get_chess_manager(bot2).get_game(1)
+    assert restored is not None
+    assert len(restored.board.move_stack) == 8
+    assert restored.last_move_squares() is not None
+    assert restored.board.can_claim_threefold_repetition() is True
+
+
+@pytest.mark.asyncio
+async def test_chess_action_button_defers_and_handles_closed_dm_offer_and_resign(tmp_path, monkeypatch):
+    monkeypatch.setattr(ranks, "RANKS_FILE", str(tmp_path / "ranks.json"))
+    bot = FakeBot(str(tmp_path / "chess.db"))
+    mgr = s.get_chess_manager(bot)
+    game = mgr.create_game(1, 2, guild_channel_id=500)
+    game.white_id, game.black_id = 1, 2
+
+    # 1. Closed DM on offer_draw must NOT leave draw_offer_by stuck
+    async def closed_send(*args, **kwargs):
+        raise discord.HTTPException(types.SimpleNamespace(status=403, reason="Forbidden"), "Closed DM")
+
+    bot.users[2].send = closed_send
+
+    class _Inter:
+        def __init__(self, uid: int):
+            self.client = bot
+            self.user = types.SimpleNamespace(id=uid)
+            self.calls = []
+            self.response = self
+            self.followup = self
+
+        async def defer(self, **kwargs):
+            self.calls.append(("defer", kwargs))
+
+        async def send_message(self, *args, **kwargs):
+            self.calls.append(("send_message", args, kwargs))
+
+        async def send(self, *args, **kwargs):
+            self.calls.append(("followup", args, kwargs))
+
+    offer_btn = s.ChessActionButton(game.game_id, "offer_draw", "0", "Offer Draw", discord.ButtonStyle.secondary)
+    inter_offer = _Inter(1)
+    await offer_btn.callback(inter_offer)
+    assert game.draw_offer_by is None
+    assert any(c[0] == "defer" for c in inter_offer.calls)
+    assert any("dm" in str(c[1]).lower() or "could not" in str(c[1]).lower() for c in inter_offer.calls if c[0] == "followup")
+
+    # 2. claim_draw must defer BEFORE running claim_draw_game (avoid 3s timeout)
+    for idx, mv in enumerate(["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1", "Ng8"]):
+        actor = 1 if idx % 2 == 0 else 2
+        ok, _ = await s.process_dm_move(bot, game, actor, mv)
+        assert ok is True
+
+    claim_btn = s.ChessActionButton(game.game_id, "claim_draw", "0", "Claim Draw", discord.ButtonStyle.primary)
+    inter_claim = _Inter(1)
+    await claim_btn.callback(inter_claim)
+    assert inter_claim.calls[0][0] == "defer"
+    assert game.finished is True
+
+    # 3. resign on already-finished game returns honest message (never optimistic "You resigned.")
+    resign_btn = s.ChessActionButton(game.game_id, "resign", "0", "Resign", discord.ButtonStyle.danger)
+    inter_resign = _Inter(2)
+    await resign_btn.callback(inter_resign)
+    msg_resign = str(inter_resign.calls[-1]).lower()
+    assert "no longer active" in msg_resign or "already" in msg_resign
+
+
+@pytest.mark.asyncio
+async def test_slash_chess_and_cb_in_dm_set_guild_channel_id_none(tmp_path):
+    from slash_commands.chess.cb import ChessBattleSlashCommand
+    from slash_commands.chess.chess import ChessSlashGroup
+
+    bot = FakeBot(str(tmp_path / "chess.db"))
+    bot.users[2] = FakeUser(2)
+    solo_cmd = ChessSlashGroup(bot, logging.getLogger("test"), {}).build_command().get_command("solo")
+    cb_cmd = ChessBattleSlashCommand(bot, logging.getLogger("test"), {}).build_command()
+
+    responses = []
+
+    class _SlashInter:
+        def __init__(self, uid: int):
+            self.user = types.SimpleNamespace(id=uid, bot=False, mention=f"<@{uid}>")
+            self.guild_id = None
+            self.guild = None
+            self.channel_id = 999999
+            self.response = self
+
+        async def send_message(self, *args, **kwargs):
+            responses.append((args, kwargs))
+
+    await solo_cmd.callback(_SlashInter(1), difficulty="easy", time_limit=None)
+    game = s.get_chess_manager(bot).get_game(1)
+    assert game is not None and game.guild_channel_id is None
+    s.get_chess_manager(bot).end_game(game)
+
+    await cb_cmd.callback(_SlashInter(3), opponent=types.SimpleNamespace(id=2, bot=False, mention="<@2>"), time_limit=None)
+    assert responses[-1][1]["view"].guild_channel_id is None

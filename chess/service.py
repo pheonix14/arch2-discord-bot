@@ -451,7 +451,10 @@ async def send_board_to_player(
             game.last_dm_messages[player_id] = (int(ch_id), int(sent_msg.id))
             get_chess_manager(bot)._persist_game(game)
         return True
-    except discord.HTTPException:
+    except discord.HTTPException as exc:
+        logger = getattr(getattr(bot, "engine", None), "logger", None)
+        if logger is not None:
+            logger.warning("Failed to send chess DM to user %s: %s", player_id, exc)
         return False
 
 
@@ -686,6 +689,20 @@ def start_match_timer(bot: discord.Client, game: ChessGame) -> None:
     game.timer_task = loop.create_task(_watch_match_timer(bot, game))
 
 
+def _restore_board_from_row(fen: str, moves: list[str]) -> pychess.Board:
+    """Reconstruct a Board by replaying SAN history when possible so move_stack and repetition state survive."""
+    if moves:
+        try:
+            replayed = pychess.Board()
+            for san in moves:
+                replayed.push_san(san)
+            if replayed.fen() == fen:
+                return replayed
+        except Exception:
+            pass
+    return pychess.Board(fen)
+
+
 async def restore_active_games(bot: discord.Client) -> int:
     """Restore unfinished SQLite chess games and re-arm or resolve match timers."""
     manager = get_chess_manager(bot)
@@ -700,7 +717,7 @@ async def restore_active_games(bot: discord.Client) -> int:
         if gid in manager.games_by_id:
             continue
         try:
-            board = pychess.Board(row["fen"])
+            board = _restore_board_from_row(row["fen"], row["moves"])
         except Exception:
             manager.store.mark_finished(gid)
             continue
@@ -1103,31 +1120,46 @@ class ChessActionButton(
             if game.is_ai:
                 await interaction.response.send_message("You cannot offer a draw to Archy AI.", ephemeral=True)
                 return
-            if game.draw_offer_by == interaction.user.id:
-                await interaction.response.send_message("You already offered a draw.", ephemeral=True)
-                return
-            game.draw_offer_by = interaction.user.id
-            get_chess_manager(bot)._persist_game(game)
-            opp_id = game.opponent_id(interaction.user.id)
-            opp = bot.get_user(opp_id) or await bot.fetch_user(opp_id)
-            await opp.send(
-                f"<@{interaction.user.id}> offered a draw.",
-                view=DrawOfferView(bot, game, interaction.user.id),
-            )
-            await interaction.response.send_message("Draw offer sent to your opponent's DM.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            async with game._lock:
+                if game.finished:
+                    await interaction.followup.send("Game is already over.", ephemeral=True)
+                    return
+                if game.draw_offer_by == interaction.user.id:
+                    await interaction.followup.send("You already offered a draw.", ephemeral=True)
+                    return
+                opp_id = game.opponent_id(interaction.user.id)
+                try:
+                    opp = bot.get_user(opp_id) or await bot.fetch_user(opp_id)
+                    await opp.send(
+                        f"<@{interaction.user.id}> offered a draw.",
+                        view=DrawOfferView(bot, game, interaction.user.id),
+                    )
+                except discord.HTTPException:
+                    await interaction.followup.send(
+                        "Could not deliver draw offer (your opponent may have DMs disabled).",
+                        ephemeral=True,
+                    )
+                    return
+                game.draw_offer_by = interaction.user.id
+                get_chess_manager(bot)._persist_game(game)
+            await interaction.followup.send("Draw offer sent to your opponent's DM.", ephemeral=True)
             return
 
         if self.action == "claim_draw":
+            await interaction.response.defer(ephemeral=True, thinking=True)
             ok, info = await claim_draw_game(bot, game, interaction.user.id)
             if ok:
-                await interaction.response.send_message(f"Draw claimed ({info}).", ephemeral=True)
+                await interaction.followup.send(f"Draw claimed ({info}).", ephemeral=True)
             else:
-                await interaction.response.send_message(info, ephemeral=True)
+                await interaction.followup.send(info, ephemeral=True)
             return
 
         if self.action == "resign":
-            await interaction.response.send_message("You resigned.", ephemeral=True)
-            await resign_game(bot, game, interaction.user.id)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            ok = await resign_game(bot, game, interaction.user.id)
+            msg = "You resigned." if ok else "Game is already over."
+            await interaction.followup.send(msg, ephemeral=True)
             return
 
         if game.current_turn_id() != interaction.user.id:

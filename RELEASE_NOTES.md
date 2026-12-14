@@ -7,7 +7,7 @@
   - Added selectable **shared match time limits** (`3m`, `5m`, `10m`, `15m`, `30m`, `none`, or custom `1–180m`); when time expires, remaining piece material value (`P=1, N=3, B=3, R=5, Q=9`) decides the winner or a tie draw.
   - Added **live PvP channel updates**: every move posts a fresh update message with the rendered `board.png` and move narration in the challenge channel.
 - **PogoBot Setup Guide & ID Mediator (`!pogo` & `!pogoidset`)**:
-  - Upgraded `!pogo` / `/pogo` to provide a real-time setup guide for members and an interactive admin setup view (`enabled`, `announce`, `reward`, `pogo_bot_id`, `#channel`, auto-detect).
+  - Upgraded `!pogo` / `/pogo_admin setup` to provide a real-time setup guide for members and an interactive admin setup view (`enabled`, `announce`, `reward`, `pogo_bot_id`, `#channel`, auto-detect).
   - Added `!pogoidset <pogo_id>` / `/pogoidset` so users link Pogo Member IDs (e.g. `BCL-AOT-0154`, `BCL-ADTU-0009`) to their Discord UID.
   - Mediated PogoBot congratulations across replied-to messages, embeds, Pogo Member IDs, and learned Pogo names without mis-crediting third-party posters when an unlinked ID is present.
 - **Shop Secrets, Tools (`!tools`), John the Ripper (`800 AC`) & Wireshark (`1300 AC`)**:

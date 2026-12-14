@@ -3,7 +3,7 @@ from typing import Optional
 import discord
 from discord import app_commands
 
-from helper import build_embed, get_active_prefix
+from helper import build_embed, extract_user_id, get_active_prefix
 from pogo_link.store import PogoLinkError
 from pogo_link.view import PogoSetupView
 from pogo_link.watcher import (
@@ -146,14 +146,17 @@ class PogoAdminSlashGroup(BaseSlashCommand):
             if not await _ensure_admin(interaction):
                 return
             store = get_pogo_store(bot)
-            if not bot_id:
+            if not bot_id or bot_id.strip().lower() == "auto":
                 store.set_pogo_bot_id(interaction.guild.id, None)
             else:
                 try:
-                    store.set_pogo_bot_id(interaction.guild.id, int(bot_id.strip()))
+                    uid = int(bot_id.strip())
+                    if uid <= 0:
+                        raise ValueError
+                    store.set_pogo_bot_id(interaction.guild.id, uid)
                 except ValueError:
                     await interaction.response.send_message(
-                        embed=build_embed("Invalid Bot ID", "Provide a numeric bot user ID."),
+                        embed=build_embed("Invalid Bot ID", "Provide a positive numeric bot user ID or `auto`."),
                         ephemeral=True,
                     )
                     return
@@ -189,9 +192,10 @@ class PogoAdminSlashGroup(BaseSlashCommand):
                 return
             store = get_pogo_store(bot)
             clean = target.strip()
+            uid = extract_user_id(clean)
             removed = (
-                store.admin_unlink(interaction.guild.id, user_id=int(clean))
-                if clean.isdigit()
+                store.admin_unlink(interaction.guild.id, user_id=uid)
+                if uid is not None
                 else store.admin_unlink(interaction.guild.id, pogo_id=clean)
             )
             msg = f"Removed {removed} Pogo ID link(s)." if removed else f"No link matched `{clean}`."

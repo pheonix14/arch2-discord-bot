@@ -3,7 +3,7 @@ from typing import Any
 from discord.ext import commands
 
 from command import BasePrefixCommand
-from helper import build_embed, get_active_prefix, resolve_member
+from helper import build_embed, extract_user_id, get_active_prefix, resolve_member_or_fetch
 from pogo_link.store import PogoLinkError
 from pogo_link.view import PogoSetupView
 from pogo_link.watcher import (
@@ -124,11 +124,11 @@ class PogoCommand(BasePrefixCommand):
         if sub == "reward" and len(args) >= 2:
             try:
                 amount = int(args[1])
-                if amount <= 0:
+                if amount <= 0 or amount > 1_000_000:
                     raise ValueError
             except ValueError:
                 await ctx.reply(
-                    embed=build_embed("Invalid Amount", "Provide a positive whole number."),
+                    embed=build_embed("Invalid Amount", "Provide a whole number between 1 and 1,000,000."),
                     mention_author=False,
                 )
                 return
@@ -145,10 +145,13 @@ class PogoCommand(BasePrefixCommand):
                 store.set_pogo_bot_id(ctx.guild.id, None)
             else:
                 try:
-                    store.set_pogo_bot_id(ctx.guild.id, int(raw_id))
+                    bot_uid = int(raw_id)
+                    if bot_uid <= 0:
+                        raise ValueError
+                    store.set_pogo_bot_id(ctx.guild.id, bot_uid)
                 except ValueError:
                     await ctx.reply(
-                        embed=build_embed("Invalid Bot ID", "Provide a numeric bot user ID or `auto`."),
+                        embed=build_embed("Invalid Bot ID", "Provide a positive numeric bot user ID or `auto`."),
                         mention_author=False,
                     )
                     return
@@ -159,8 +162,15 @@ class PogoCommand(BasePrefixCommand):
             return
 
         if sub == "link" and len(args) >= 3:
-            member = resolve_member(ctx.guild, str(args[1]))
-            if member is None:
+            raw_member = str(args[1]).strip()
+            member = await resolve_member_or_fetch(
+                ctx.guild,
+                raw_member,
+                mentions=getattr(getattr(ctx, "message", None), "mentions", ()),
+                bot_id=getattr(getattr(self.bot, "user", None), "id", None),
+            )
+            target_uid = member.id if member is not None else extract_user_id(raw_member)
+            if target_uid is None:
                 await ctx.reply(
                     embed=build_embed("Member Not Found", f"Could not find `{args[1]}`."),
                     mention_author=False,
@@ -169,14 +179,15 @@ class PogoCommand(BasePrefixCommand):
             pogo_id = str(args[2]).strip()
             pogo_name = " ".join(str(a) for a in args[3:]).strip() if len(args) > 3 else None
             try:
-                link = store.set_user_pogo_id(ctx.guild.id, member.id, pogo_id, pogo_name=pogo_name)
+                link = store.set_user_pogo_id(ctx.guild.id, target_uid, pogo_id, pogo_name=pogo_name)
             except PogoLinkError as exc:
                 await ctx.reply(embed=build_embed("Link Failed", str(exc)), mention_author=False)
                 return
+            target_mention = member.mention if member is not None else f"<@{target_uid}>"
             await ctx.reply(
                 embed=build_embed(
                     "Pogo ID Linked",
-                    f"Linked {member.mention} to `{link['pogo_id']}`.",
+                    f"Linked {target_mention} to `{link['pogo_id']}`.",
                 ),
                 mention_author=False,
             )
@@ -184,10 +195,16 @@ class PogoCommand(BasePrefixCommand):
 
         if sub == "unlink" and len(args) >= 2:
             token = str(args[1]).strip()
-            member = resolve_member(ctx.guild, token)
+            member = await resolve_member_or_fetch(
+                ctx.guild,
+                token,
+                mentions=getattr(getattr(ctx, "message", None), "mentions", ()),
+                bot_id=getattr(getattr(self.bot, "user", None), "id", None),
+            )
+            uid = member.id if member is not None else extract_user_id(token)
             removed = (
-                store.admin_unlink(ctx.guild.id, user_id=member.id)
-                if member is not None
+                store.admin_unlink(ctx.guild.id, user_id=uid)
+                if uid is not None
                 else store.admin_unlink(ctx.guild.id, pogo_id=token)
             )
             msg = (

@@ -214,3 +214,97 @@ def test_resolve_message_prefixes_supports_managed_bot_role_mention():
     assert "<@&555> " in prefixes
     assert "<@&777> " not in prefixes
     assert is_command_message(bot, msg) is True
+
+
+@pytest.mark.asyncio
+async def test_rip_prefix_ignores_bot_mention_and_fetches_uncached_target(tmp_path):
+    from commands.shop.rip import RipCommand
+
+    store = ShopStore(str(tmp_path / "shop.db"))
+    ledger = EcoLedger(str(tmp_path / "eco.db"))
+    bot_user = types.SimpleNamespace(id=999, bot=True, mention="<@999>", display_name="Archy")
+    thief = types.SimpleNamespace(id=10, bot=False, mention="<@10>", display_name="Thief")
+    victim = types.SimpleNamespace(id=20, bot=False, mention="<@20>", display_name="Victim")
+
+    ledger.credit(1, 10, 800, "test", "seed")
+    handle_buy(store, ledger, 1, thief, "secret_1", 1)
+
+    async def _fetch_member(uid: int):
+        return victim if uid == 20 else None
+
+    guild = types.SimpleNamespace(
+        id=1,
+        name="TestGuild",
+        get_member=lambda uid: None,
+        get_member_named=lambda name: None,
+        fetch_member=_fetch_member,
+    )
+    bot = types.SimpleNamespace(
+        user=bot_user,
+        shop_store=store,
+        eco_ledger=ledger,
+        preference_store=None,
+        engine=types.SimpleNamespace(config={"command_prefix": "!", "eco_rip_cooldown_seconds": 0}),
+    )
+    replies = []
+
+    async def _reply(*args, **kwargs):
+        replies.append((args, kwargs))
+
+    ctx = types.SimpleNamespace(
+        guild=guild,
+        author=thief,
+        message=types.SimpleNamespace(mentions=[bot_user, victim]),
+        reply=_reply,
+    )
+    cmd = RipCommand(bot, logging.getLogger("test"), {"command_prefix": "!", "eco_rip_cooldown_seconds": 0})
+    await cmd.execute(ctx, "<@20>")
+    # Should resolve victim (id=20, 0 AC) instead of rejecting @Archy as a bot
+    assert "0 ac" in replies[-1][1]["embed"].description.lower()
+
+    # Raw numeric ID when message.mentions is empty uses fetch_member
+    ctx_id = types.SimpleNamespace(
+        guild=guild,
+        author=thief,
+        message=types.SimpleNamespace(mentions=[]),
+        reply=_reply,
+    )
+    await cmd.execute(ctx_id, "20")
+    assert "0 ac" in replies[-1][1]["embed"].description.lower()
+
+
+def test_wireshark_ignores_pc_coin_hide_and_help_lists_tools_category(tmp_path):
+    import discord
+    from discord.ext import commands as dpy_commands
+
+    from command import CommandManager
+    from helper import build_help_pages
+    from profile.store import ProfileStore
+    from shop.wireshark import handle_wireshark
+
+    store = ShopStore(str(tmp_path / "shop.db"))
+    ledger = EcoLedger(str(tmp_path / "eco.db"))
+    profiles = ProfileStore(str(tmp_path / "profile.db"))
+    viewer = types.SimpleNamespace(id=10, mention="<@10>", display_name="Viewer", bot=False)
+
+    profiles.create_or_get_profile(1, 55, "HiddenRich")
+    assert profiles.toggle_coins_hidden(1, 55) is True
+    assert profiles.get_profile(1, 55)["coins_hidden"] is True
+
+    ledger.credit(1, 10, 1300, "test", "seed")
+    handle_buy(store, ledger, 1, viewer, "Wireshark", 1)
+    ledger.credit(1, 55, 750, "test", "hidden_bal")
+
+    guild = types.SimpleNamespace(id=1, name="TestGuild", get_member=lambda uid: None)
+    embed = handle_wireshark(store, ledger, guild, viewer, cooldown_seconds=0)
+    assert "<@55>" in embed.description and "750 AC" in embed.description
+
+    real_bot = dpy_commands.Bot(command_prefix="!", intents=discord.Intents.default(), help_command=None)
+    real_bot._connection.user = types.SimpleNamespace(id=999, name="Archy")
+    cm = CommandManager("commands", real_bot, logging.getLogger("test"), {})
+    cm.discover_and_load()
+    pages = build_help_pages(real_bot, "!", cm, None)
+    tools_pages = [p for p in pages if "Tools" in p.title]
+    assert len(tools_pages) == 1
+    tools_text = str(tools_pages[0].fields)
+    assert "!tools" in tools_text and "!rip" in tools_text and "!wireshark" in tools_text

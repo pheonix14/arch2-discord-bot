@@ -349,3 +349,127 @@ async def test_pogo_command_guide_and_setup_view_controls(tmp_path):
     assert pogo_store.get_settings(10)["announce"] is False
     await view.auto_detect_btn.callback(inter_admin)
     assert pogo_store.get_settings(10)["pogo_bot_id"] == 888
+
+
+@pytest.mark.asyncio
+async def test_pogo_plain_member_name_does_not_block_ref_author_and_admin_uncached_link_unlink(tmp_path):
+    from commands.pogo.pogo import PogoCommand
+    from slash_commands.pogo.pogo_admin import PogoAdminSlashGroup
+
+    pogo_store = PogoStore(str(tmp_path / "pogo.db"))
+    eco = EcoLedger(str(tmp_path / "eco.db"))
+    grabber = GrabberStore(str(tmp_path / "grab.db"), eco_ledger=eco)
+    ch = _make_fake_channel(100)
+    guild = _make_fake_guild(10)
+    # get_member returns None to simulate intents.members=False (uncached user 555)
+    guild.get_member = lambda uid: None
+    uncached_member = types.SimpleNamespace(id=555, mention="<@555>", display_name="Uncached555", bot=False)
+
+    async def _fetch_member(uid: int):
+        return uncached_member if uid == 555 else None
+
+    guild.fetch_member = _fetch_member
+    bot = types.SimpleNamespace(
+        user=types.SimpleNamespace(id=999, name="Archy"),
+        pogo_store=pogo_store,
+        grabber_store=grabber,
+        eco_ledger=eco,
+        preference_store=None,
+        engine=types.SimpleNamespace(config={"pogo_reward_amount": 250, "command_prefix": "!"}),
+        get_channel=lambda cid: ch if cid == 100 else None,
+        get_user=lambda uid: None,
+        listeners={},
+    )
+    bot.add_listener = lambda fn, name="on_message": bot.listeners.setdefault(name, []).append(fn)
+    bot.remove_listener = lambda fn, name="on_message": None
+    PogoPlugin(logging.getLogger("test"), {}).run({"bot": bot})
+    on_msg = bot.listeners["on_message"][0]
+
+    # Plain "Member: Srijan Das" without an ID token should NOT block ref_msg.author
+    poster = types.SimpleNamespace(id=777, mention="<@777>", display_name="Srijan Das", bot=False)
+    ref_msg = types.SimpleNamespace(
+        id=2001,
+        author=poster,
+        content="Project: Lamp\nMember: Srijan Das\nDescription: Automated",
+        embeds=[],
+        mentions=[],
+    )
+    pogo_msg = types.SimpleNamespace(
+        id=2002,
+        guild=guild,
+        channel=ch,
+        author=types.SimpleNamespace(id=888, name="PogoBot", display_name="PogoBot", bot=True),
+        content="Great going, Srijan Das! That's project #3.",
+        embeds=[],
+        mentions=[],
+        reference=types.SimpleNamespace(message_id=2001, resolved=ref_msg),
+    )
+    await on_msg(pogo_msg)
+    assert eco.get_account(10, 777)["wallet"] == 250
+
+    # Admin !pogo link/unlink on uncached <@555>
+    admin_author = types.SimpleNamespace(
+        id=900,
+        mention="<@900>",
+        guild_permissions=discord.Permissions(administrator=True, manage_guild=True),
+    )
+    # Make is_rank_admin recognize our admin by mocking is_rank_admin check cleanly via discord.Object? No, check module attribute!
+    import commands.pogo.pogo as pogo_cmd_mod
+    import slash_commands.pogo.pogo_admin as pogo_slash_mod
+
+    orig_admin_cmd = pogo_cmd_mod.is_rank_admin
+    orig_admin_slash = pogo_slash_mod.is_rank_admin
+    pogo_cmd_mod.is_rank_admin = lambda m: getattr(m, "id", None) == 900
+    pogo_slash_mod.is_rank_admin = lambda m: getattr(m, "id", None) == 900
+    try:
+        replies = []
+
+        async def _reply(*args, **kwargs):
+            replies.append((args, kwargs))
+
+        ctx = types.SimpleNamespace(
+            guild=guild,
+            channel=ch,
+            author=admin_author,
+            message=types.SimpleNamespace(
+                mentions=[types.SimpleNamespace(id=999, bot=True), uncached_member],
+                channel_mentions=[],
+            ),
+            reply=_reply,
+        )
+        cmd = PogoCommand(bot, logging.getLogger("test"), {"command_prefix": "!"})
+        await cmd.execute(ctx, "link", "<@555>", "BCL-AOT-0154")
+        assert pogo_store.get_user_link(10, 555)["pogo_id"] == "BCL-AOT-0154"
+
+        await cmd.execute(ctx, "reward", "2000000")
+        assert pogo_store.get_settings(10)["reward_amount"] != 2000000
+
+        await cmd.execute(ctx, "unlink", "<@555>")
+        assert pogo_store.get_user_link(10, 555) is None
+
+        # Slash /pogo_admin unlink <@555> and bot_id auto
+        pogo_store.set_user_pogo_id(10, 555, "BCL-AOT-0154")
+        group = PogoAdminSlashGroup(bot, logging.getLogger("test"), {}).build_command()
+        unlink_cmd = group.get_command("unlink")
+        bot_id_cmd = group.get_command("bot_id")
+        sent = []
+
+        class _SlashInter:
+            def __init__(self):
+                self.guild = guild
+                self.guild_id = 10
+                self.user = admin_author
+                self.channel = ch
+                self.response = self
+
+            async def send_message(self, *args, **kwargs):
+                sent.append((args, kwargs))
+
+        await unlink_cmd.callback(_SlashInter(), target="<@555>")
+        assert pogo_store.get_user_link(10, 555) is None
+
+        await bot_id_cmd.callback(_SlashInter(), bot_id="auto")
+        assert pogo_store.get_settings(10)["pogo_bot_id"] is None
+    finally:
+        pogo_cmd_mod.is_rank_admin = orig_admin_cmd
+        pogo_slash_mod.is_rank_admin = orig_admin_slash

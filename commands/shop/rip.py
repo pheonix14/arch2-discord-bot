@@ -4,7 +4,7 @@ from discord.ext import commands
 
 from command import BasePrefixCommand
 from eco.service import get_eco_ledger
-from helper import build_embed, get_active_prefix, resolve_member
+from helper import build_embed, get_active_prefix, resolve_member_or_fetch
 from shop.john_the_ripper import get_rip_cooldown_seconds, handle_rip
 from shop.service import get_shop_store
 
@@ -38,11 +38,12 @@ class RipCommand(BasePrefixCommand):
             return
 
         raw_target = " ".join(str(a) for a in args).strip()
-        target = resolve_member(ctx.guild, raw_target)
-        if target is None and getattr(ctx, "message", None) is not None:
-            mentions = getattr(ctx.message, "mentions", None) or []
-            if mentions:
-                target = mentions[0]
+        target = await resolve_member_or_fetch(
+            ctx.guild,
+            raw_target,
+            mentions=getattr(getattr(ctx, "message", None), "mentions", ()),
+            bot_id=getattr(getattr(self.bot, "user", None), "id", None),
+        )
 
         if target is None:
             await self.reply_embed(

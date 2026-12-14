@@ -89,8 +89,14 @@ def extract_candidate_pogo_ids(
             seen.add(norm)
             found.append(norm)
 
+    def _is_probable_pogo_id(val: str) -> bool:
+        return bool(POGO_BCL_ID_RE.search(val)) or any(ch.isdigit() for ch in val) or "-" in val or "_" in val
+
     for match in POGO_MEMBER_LABEL_RE.finditer(text):
-        _add(match.group(1))
+        raw_val = match.group(1)
+        clean_upper = raw_val.strip().upper()
+        if clean_upper in {str(k).strip().upper() for k in (known_ids or ())} or _is_probable_pogo_id(raw_val):
+            _add(raw_val)
     for match in POGO_BCL_ID_RE.finditer(text):
         _add(match.group(1))
     for kid in known_ids or ():

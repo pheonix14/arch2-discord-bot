@@ -67,7 +67,7 @@ class ChessSlashGroup(BaseSlashCommand):
                 bot=bot,
                 challenger_id=interaction.user.id,
                 opponent_id=opponent.id,
-                guild_channel_id=interaction.channel_id,
+                guild_channel_id=interaction.channel_id if interaction.guild_id else None,
                 time_limit_seconds=time_limit_seconds,
             )
             await interaction.response.send_message(
@@ -112,8 +112,12 @@ class ChessSlashGroup(BaseSlashCommand):
                 await interaction.response.send_message("You are not in an active chess game.", ephemeral=True)
                 return
 
-            await interaction.response.send_message("You resigned the match.", ephemeral=True)
-            await resign_game(bot, game, interaction.user.id)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            ok = await resign_game(bot, game, interaction.user.id)
+            await interaction.followup.send(
+                "You resigned the match." if ok else "Game is already over.",
+                ephemeral=True,
+            )
 
         @group.command(name="rank", description="Show the weekly chess leaderboard.")
         async def rank_sub(interaction: discord.Interaction) -> None:
@@ -164,7 +168,7 @@ class ChessSlashGroup(BaseSlashCommand):
             game = manager.create_solo_game(
                 interaction.user.id,
                 difficulty=difficulty,
-                guild_channel_id=interaction.channel_id,
+                guild_channel_id=interaction.channel_id if interaction.guild_id else None,
                 time_limit_seconds=time_limit_seconds,
             )
             start_match_timer(bot, game)
