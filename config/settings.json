@@ -32,6 +32,7 @@
   "eco_flip_min": 200,
   "eco_flip_max": 600,
   "eco_flip_cooldown_seconds": 30,
+  "eco_rip_cooldown_seconds": 300,
   "minigame_cooldown_seconds": 30,
   "shop_db_path": "data/shop.db",
   "profile_db_path": "data/profile.db",

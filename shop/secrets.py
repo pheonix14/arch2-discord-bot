@@ -1,9 +1,11 @@
 from typing import Any, Callable, Dict
 
+from shop.john_the_ripper import run_john_the_ripper
+
 
 def on_secret_1(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Placeholder handler for secret_1. Replace with dedicated logic later."""
-    return {"item_id": "secret_1", "status": "pending_reveal", "context": context}
+    """Dispatch revealed secret_1 (John the Ripper)."""
+    return run_john_the_ripper(context)
 
 
 def on_secret_2(context: Dict[str, Any]) -> Dict[str, Any]:
